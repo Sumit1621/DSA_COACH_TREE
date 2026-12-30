@@ -1,3 +1,5 @@
+<img src="frontend/logo.svg" alt="" width="64">
+
 # Traverse
 
 A study assistant for data structures and algorithms. It runs entirely on your own computer.
