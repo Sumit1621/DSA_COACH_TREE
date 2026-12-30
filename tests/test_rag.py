@@ -1,6 +1,6 @@
-from rag.attachments import relevant_excerpts
-from rag.ingest import build_documents, chunk_text
-from rag.retriever import tokenize
+from backend.rag.attachments import relevant_excerpts
+from backend.rag.ingest import build_documents, chunk_text
+from backend.rag.retriever import tokenize
 
 
 def test_no_chunk_is_only_overlap():
@@ -15,7 +15,7 @@ def test_tokenize_ignores_punctuation():
 def test_knowledge_base_is_readable_from_anywhere(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     docs = build_documents()
-    assert len({d["source"] for d in docs}) == 5
+    assert len({d["source"] for d in docs}) == 13
     assert len({d["id"] for d in docs}) == len(docs)
     assert not any("\\" in d["id"] or "\0" in d["text"] for d in docs)
 

@@ -1,6 +1,6 @@
 import time
 
-from agent.code_runner import run_tests
+from backend.practice.runner import TIMEOUT_SECONDS, run_tests
 
 DEPTH = [{"input": [[]], "expected": 0}, {"input": [[1, 2, None, 3]], "expected": 3}]
 
@@ -17,7 +17,7 @@ def test_student_gets_real_tree_nodes_whatever_the_function_is_called():
 def test_infinite_loop_is_stopped():
     start = time.time()
     assert "Timed out" in run("while True: pass")["error"]
-    assert time.time() - start < 15
+    assert time.time() - start < TIMEOUT_SECONDS + 10
 
 
 def test_exit_prints_and_errors_do_not_break_the_run():
@@ -39,3 +39,10 @@ def test_one_is_not_true_and_cycles_are_reported():
     assert not run("def f(x): return 1", [{"input": [1], "expected": True}], ["value"])["results"][0]["passed"]
     out = run("def f(r):\n    r.left = r\n    return r", [{"input": [[1]], "expected": [1]}], returns="tree")
     assert "cycle" in out["results"][0]["actual"]
+
+
+def test_linked_lists_arrive_as_nodes():
+    out = run("def f(head):\n    return head.next if head else None",
+              [{"input": [[]], "expected": []}, {"input": [[1, 2]], "expected": [2]}],
+              ["linked_list"], "linked_list")
+    assert all(r["passed"] for r in out["results"])

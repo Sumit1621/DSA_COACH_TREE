@@ -14,15 +14,20 @@ import subprocess
 import sys
 import tempfile
 
-TIMEOUT_SECONDS = 5
-_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "code_worker.py")
+# Real time, including starting Python, which is slow on a busy laptop. On
+# Linux the worker also limits itself to 5 seconds of processor time.
+TIMEOUT_SECONDS = 15
+TIMED_OUT = {"error": "Timed out (possible infinite loop)."}
+SIGXCPU = 24  # not defined in Python's signal module on Windows
+_WORKER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "worker.py")
 
 
 def run_tests(code, function_name, test_cases, param_types, return_type="value"):
     """
     test_cases: [{"input": [arg1, ...], "expected": ...}]
-    param_types: "tree" or "value" for each argument. Tree arguments are
-    written as level-order lists and reach the student as TreeNode objects.
+    param_types: "tree", "linked_list" or "value" for each argument. Trees are
+    written as level-order lists and linked lists as plain lists; they reach
+    the student as TreeNode and ListNode objects.
 
     Returns {"results": [...]} or {"error": "..."}.
     """
@@ -43,8 +48,10 @@ def run_tests(code, function_name, test_cases, param_types, return_type="value")
                 env=env,
             )
         except subprocess.TimeoutExpired:
-            return {"error": f"Timed out after {TIMEOUT_SECONDS} seconds (possible infinite loop)."}
+            return TIMED_OUT
 
+    if done.returncode == -SIGXCPU:
+        return TIMED_OUT
     try:
         return json.loads(done.stdout)
     except ValueError:

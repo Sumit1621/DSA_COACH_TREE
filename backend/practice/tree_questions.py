@@ -1,24 +1,5 @@
-"""
-Built-in questions, used when the LLM cannot produce one that checks out.
-
-Every reference solution is run against its test cases in
-tests/test_question_bank.py.
-"""
-import random
-
-
-def _q(topics, difficulty, title, function_name, params, statement, rubric, cases,
-       solution, return_type="value"):
-    return {
-        "topics": topics, "difficulty": difficulty, "title": title,
-        "function_name": function_name,
-        "param_names": [name for name, _ in params],
-        "param_types": [kind for _, kind in params],
-        "return_type": return_type, "statement": statement, "rubric": rubric,
-        "test_cases": [{"input": i, "expected": e} for i, e in cases],
-        "reference_solution": solution,
-    }
-
+"""Built-in exercises: trees and heaps."""
+from backend.practice.question import question as _q
 
 BT, BST, TRAVERSAL = "Binary Tree", "Binary Search Tree", "Tree Traversal"
 RECURSION, AVL, HEAP = "Tree Recursion", "AVL Tree", "Heap"
@@ -109,11 +90,3 @@ QUESTIONS = [
        [([[]], []), ([[[], []]], []), ([[[1, 4, 5], [1, 3, 4], [2, 6]]], [1, 1, 2, 3, 4, 4, 5, 6]), ([[[1]]], [1])],
        "def merge_sorted(lists):\n    return list(heapq.merge(*lists))"),
 ]
-
-
-def pick_question(topic, difficulty, avoid_titles=()):
-    """Closest match for the topic and difficulty, preferring unseen ones."""
-    pool = [q for q in QUESTIONS if q["difficulty"] == difficulty] or QUESTIONS
-    pool = [q for q in pool if topic in q["topics"]] or pool
-    pool = [q for q in pool if q["title"] not in avoid_titles] or pool
-    return random.choice(pool)

@@ -3,8 +3,8 @@ import json
 import pytest
 from langchain_core.messages import AIMessage
 
-from agent import step_evaluator_agent as step
-from agent.supervisor import DSATreeOrchestrator, parse_question_request
+from backend.agents import exercise as step
+from backend.agents.supervisor import CoachOrchestrator, parse_question_request
 
 GOOD = {
     "title": "Count", "statement": "Count the nodes.", "function_name": "count",
@@ -26,17 +26,16 @@ class FakeLLM:
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch):
-    class NoSearch:
-        def invoke(self, _):
-            raise RuntimeError("offline")
-    monkeypatch.setattr(step, "search_tree_knowledge", NoSearch())
+    def no_search(query):
+        raise RuntimeError("offline")
+    monkeypatch.setattr(step, "search_notes", no_search)
     # Misleading on purpose: the verdict must come from the tests.
     monkeypatch.setattr(step, "feedback_llm", FakeLLM("This is CORRECT"))
 
 
 def session(monkeypatch, *replies):
     monkeypatch.setattr(step, "question_llm", FakeLLM(*replies))
-    s = step.StepEvaluatorSession()
+    s = step.ExerciseSession()
     s.new_question("Binary Tree", "easy")
     return s
 
@@ -81,11 +80,47 @@ def test_verdict_comes_from_the_tests(monkeypatch):
     ("I'm stuck on understanding heaps", False, "chat"),
 ])
 def test_routing(text, active, intent):
-    o = DSATreeOrchestrator()
-    o.step_session.current_question = {"title": "x"} if active else None
+    o = CoachOrchestrator()
+    o.exercise.current_question = {"title": "x"} if active else None
     assert o.supervisor_node({"messages": [AIMessage(content=text)]})["mode"] == intent
 
 
 def test_topic_and_difficulty_are_read_from_the_message():
     assert parse_question_request("give me a hard BST question") == {
         "topic": "Binary Search Tree", "difficulty": "hard"}
+    assert parse_question_request("quiz me on binary search")["topic"] == "Binary Search"
+    assert parse_question_request("quiz me")["topic"] == "Any topic"
+
+
+def test_greetings_do_not_reach_the_model():
+    from backend.agents.supervisor import GREETING_REPLY, CoachOrchestrator
+    coach = CoachOrchestrator()
+    assert coach.send_message("Hello!") == GREETING_REPLY
+    assert list(coach.stream_message("thank you")) == [{"type": "delta", "text": GREETING_REPLY}]
+    state = {"messages": [type("M", (), {"content": "hi, what is a heap?"})()]}
+    assert coach.supervisor_node(state)["mode"] == "chat"
+
+
+def test_coach_searches_before_answering(monkeypatch):
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+    from langchain_core.messages import AIMessage
+    from backend.agents import coach
+    from backend.agents.supervisor import CoachOrchestrator
+
+    queries = []
+
+    def search(query):
+        queries.append(query)
+        return [{"source": "notes/trees.md", "text": "AVL trees rotate."}]
+    monkeypatch.setattr(coach, "search_notes", search)
+    monkeypatch.setattr(coach, "llm", GenericFakeChatModel(
+        messages=iter([AIMessage("By rotating."), AIMessage("Because.")])))
+
+    chat = CoachOrchestrator()
+    events = list(chat.stream_message("How does an AVL tree rebalance itself?", "my file"))
+    assert {"type": "sources", "sources": [{"file": "notes/trees.md", "text": "AVL trees rotate."}]} in events
+    assert "".join(e["text"] for e in events if e["type"] == "delta") == "By rotating."
+    chat.send_message("why?")
+    # Attachments stay out of the search; a follow-up includes its question.
+    assert queries == ["How does an AVL tree rebalance itself?",
+                       "How does an AVL tree rebalance itself? why?"]

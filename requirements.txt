@@ -1,7 +1,9 @@
 # Direct dependencies only (pip resolves the rest).
 # Keep this file UTF-8 and free of OS-specific packages so it installs
 # on Windows, macOS, Linux and inside Docker.
-streamlit==1.61.1
+starlette==1.3.1
+uvicorn==0.52.1
+python-multipart==0.0.32
 langchain-core==1.5.4
 langchain-ollama==1.1.0
 langgraph==1.2.11

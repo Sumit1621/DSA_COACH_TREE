@@ -4,7 +4,7 @@ import threading
 import psycopg
 from rank_bm25 import BM25Okapi
 
-from rag.db import MODEL_NAME, connect
+from backend.rag.db import MODEL_NAME, connect
 
 
 def tokenize(text):
@@ -18,7 +18,7 @@ def tokenize(text):
 
 EMPTY_DATABASE = (
     "The knowledge base has not been loaded into PostgreSQL yet. "
-    "Run: python -m rag.embeddings"
+    "Run: python -m backend.rag.embeddings"
 )
 
 
@@ -88,7 +88,7 @@ class Retriever:
                         content,
                         source,
                         chunk_index
-                    FROM tree_documents
+                    FROM documents
                     ORDER BY id;
                     """
                 )
@@ -150,7 +150,7 @@ class Retriever:
                         chunk_index,
                         1 - (embedding <=> %s)
                             AS similarity
-                    FROM tree_documents
+                    FROM documents
                     ORDER BY embedding <=> %s
                     LIMIT %s;
                     """,
@@ -396,7 +396,7 @@ if __name__ == "__main__":
     retriever = Retriever()
 
     query = input(
-        "\nAsk a Tree question: "
+        "\nAsk a question: "
     )
 
     print(

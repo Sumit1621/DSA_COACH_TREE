@@ -1,7 +1,5 @@
 """
-DSA Coach Tree - Step Evaluator Agent
-======================================
-The coding-practice flow:
+Exercise agent: sets coding exercises, grades answers and gives hints.
 
   1. NEW QUESTION     generate -> check -> (retry | built-in question)
                       A LangGraph workflow. The LLM writes a question, test
@@ -30,10 +28,10 @@ from langchain_core.messages import HumanMessage, SystemMessage
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel, Field
 
-from agent.code_runner import run_tests
-from agent.llm import make_llm
-from agent.question_bank import pick_question
-from agent.tree_agent import search_tree_knowledge
+from backend.practice.runner import run_tests
+from backend.agents.llm import make_llm
+from backend.practice.questions import pick_question
+from backend.agents.coach import format_notes, search_notes
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +44,9 @@ MIN_TEST_CASES = 3
 # ============================================================
 # 1. QUESTION GENERATION
 # ============================================================
+ValueKind = Literal["tree", "linked_list", "value"]
+
+
 class TestCase(BaseModel):
     input: list[Any] = Field(description="one entry per function parameter")
     expected: Any
@@ -55,34 +56,34 @@ class Question(BaseModel):
     title: str
     statement: str
     function_name: str
-    param_types: list[Literal["tree", "value"]]
-    return_type: Literal["tree", "value"]
+    param_types: list[ValueKind]
+    return_type: ValueKind
     reference_solution: str
     test_cases: list[TestCase]
     rubric: list[str]
 
 
 QUESTION_PROMPT = """
-You write Python coding exercises about Tree data structures.
+You write Python coding exercises about data structures and algorithms.
 
 Write ONE exercise where the student implements a single function.
 Never ask a theory question.
 
 Fields:
 - title: short name of the exercise
-- statement: what the function must do, including what to return for an
-  empty tree. Do not reveal how to solve it.
+- statement: what the function must do, including what to return for empty
+  input. Do not reveal how to solve it.
 - function_name: snake_case name of the function
-- param_types: one entry per parameter: "tree" for a tree root, "value" for
-  anything else
-- return_type: "tree" if the function returns a tree root, else "value"
+- param_types: one entry per parameter: "tree" for a tree root,
+  "linked_list" for the head of a linked list, "value" for anything else
+- return_type: what the function returns, using the same three words
 - reference_solution: complete correct Python code defining the function
-- test_cases: 4 cases, including an empty tree and a single node
+- test_cases: 4 cases, including empty or minimal input
 - rubric: 3 short points that a good solution satisfies
 
-Trees use TreeNode objects with .val, .left and .right. TreeNode is already
+TreeNode (.val, .left, .right) and ListNode (.val, .next) are already
 defined. In test_cases, write a tree as a level-order list with null for a
-missing child. "input" is a list with one entry per parameter.
+missing child, and a linked list as a plain list. "input" is a list with one entry per parameter.
 
 Example of the format only. Never write an exercise about counting nodes:
 function_name: "count_nodes", param_types: ["tree"], return_type: "value"
@@ -128,7 +129,7 @@ def check_question(raw: str) -> Optional[dict]:
 
     cases = [case for case in data["test_cases"] if len(case["input"]) == count
              and all(isinstance(value, list) or value is None
-                     for value, kind in zip(case["input"], data["param_types"]) if kind == "tree")]
+                     for value, kind in zip(case["input"], data["param_types"]) if kind != "value")]
 
     outcome = run_tests(data["reference_solution"], data["function_name"], cases,
                         data["param_types"], data["return_type"])
@@ -149,7 +150,7 @@ def check_question(raw: str) -> Optional[dict]:
 def generate_node(state: QuestionState) -> dict:
     topic, difficulty = state["topic"], state["difficulty"]
     try:
-        context = search_tree_knowledge.invoke({"query": f"{difficulty} {topic} coding problem"})[:2500]
+        context = format_notes(search_notes(f"{difficulty} {topic} coding problem"))[:2500]
     except Exception as error:
         logger.warning("Generating without knowledge-base context: %s", error)
         context = "(not available)"
@@ -242,11 +243,11 @@ def format_results(outcome: dict) -> str:
 # ============================================================
 # 3. SESSION WRAPPER - what the UI calls
 # ============================================================
-class StepEvaluatorSession:
+class ExerciseSession:
     """
     One learner's practice session.
 
-        session = StepEvaluatorSession()
+        session = ExerciseSession()
         session.new_question(topic="Binary Search Tree")
         session.submit_code(user_code)
         session.request_hint()
@@ -275,11 +276,18 @@ class StepEvaluatorSession:
         q = self.current_question
         return f"def {q['function_name']}({', '.join(q['param_names'])}):" if q else ""
 
-    def new_question(self, topic: str = "Any Tree Topic", difficulty: str = "easy") -> str:
-        """Set a new question and return it as Markdown."""
-        result = graph.invoke({
-            "topic": topic, "difficulty": difficulty, "avoid_titles": self.seen_titles[-10:],
-        })
+    def new_question(self, topic: str = "Any topic", difficulty: str = "easy",
+                     use_llm: bool = True) -> str:
+        """
+        Set a new question and return it as Markdown.
+
+        use_llm=False takes a built-in question, which is instant.
+        """
+        avoid = self.seen_titles[-10:]
+        if use_llm:
+            result = graph.invoke({"topic": topic, "difficulty": difficulty, "avoid_titles": avoid})
+        else:
+            result = {"question": pick_question(topic, difficulty, avoid)}
         # Assigned only on success, so a failure never mixes two questions.
         self.current_question = {**result["question"], "topic": topic, "difficulty": difficulty}
         self.seen_titles.append(self.current_question["title"])
@@ -290,37 +298,51 @@ class StepEvaluatorSession:
             f"```python\n{self.signature}\n```"
         )
 
-    def submit_code(self, code: str) -> str:
-        """Run the code and return the verdict, feedback and test results."""
-        if not self.current_question:
-            return "Please generate a coding question first."
-
-        question, code = self.current_question, extract_code(code)
+    def grade(self, code: str) -> dict:
+        """
+        Run the code against the tests. No LLM involved, so this is fast.
+        Returns {"verdict", "results" | "error"}.
+        """
+        question = self.current_question
         outcome = run_tests(code, question["function_name"], question["test_cases"],
                             question["param_types"], question["return_type"])
 
         passed = [r["passed"] for r in outcome.get("results", [])]
         if passed and all(passed):
-            verdict, icon = "CORRECT", "✅"
+            verdict = "CORRECT"
         elif any(passed):
-            verdict, icon = "PARTIAL", "🟡"
+            verdict = "PARTIAL"
         else:
-            verdict, icon = "INCORRECT", "❌"
+            verdict = "INCORRECT"
         self.solved = verdict == "CORRECT"
+        return {"verdict": verdict, **outcome}
 
-        report = format_results(outcome)
+    def explain(self, code: str, graded: dict) -> str:
+        """Ask the LLM to explain a result from grade()."""
+        question = self.current_question
         prompt = (
             f"Problem:\n{question['statement']}\n\nStudent code:\n```python\n{code}\n```\n\n"
-            f"Verdict: {verdict}\n\nTest results:\n{report}"
+            f"Verdict: {graded['verdict']}\n\nTest results:\n{format_results(graded)}"
         )
         try:
-            feedback = feedback_llm.invoke(
+            return feedback_llm.invoke(
                 [SystemMessage(content=FEEDBACK_PROMPT), HumanMessage(content=prompt)]
             ).content.strip()
         except Exception as error:
-            feedback = f"(Feedback is unavailable: {error})"
+            return f"(Feedback is unavailable: {error})"
 
-        return f"**{icon} {verdict}**\n\n{feedback}\n\n```text\n{report}\n```"
+    def submit_code(self, code: str) -> str:
+        """Run the code and return the verdict, feedback and test results."""
+        if not self.current_question:
+            return "Please generate a coding question first."
+
+        code = extract_code(code)
+        graded = self.grade(code)
+        icon = {"CORRECT": "✅", "PARTIAL": "🟡", "INCORRECT": "❌"}[graded["verdict"]]
+        return (
+            f"**{icon} {graded['verdict']}**\n\n{self.explain(code, graded)}\n\n"
+            f"```text\n{format_results(graded)}\n```"
+        )
 
     def request_hint(self) -> str:
         if not self.current_question:
@@ -344,10 +366,10 @@ class StepEvaluatorSession:
 
 
 # ============================================================
-# QUICK MANUAL TEST: python -m agent.step_evaluator_agent
+# QUICK MANUAL TEST: python -m backend.agents.exercise
 # ============================================================
 if __name__ == "__main__":
-    session = StepEvaluatorSession()
-    print(session.new_question(topic="Tree Traversal", difficulty="easy"))
+    session = ExerciseSession()
+    print(session.new_question(topic="Array", difficulty="easy"))
     print(session.submit_code(f"{session.signature}\n    pass\n"))
     print(session.request_hint())

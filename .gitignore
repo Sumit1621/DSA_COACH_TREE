@@ -1,13 +1,6 @@
-.venv/
-
-__pycache__/
-
-*.pyc
-
 .env
-
-chroma_db/
-
+.venv/
 .vscode/
-
-rag/faiss_store/
+__pycache__/
+*.pyc
+.pytest_cache/

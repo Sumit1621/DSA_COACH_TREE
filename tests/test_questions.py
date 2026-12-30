@@ -1,7 +1,7 @@
 import pytest
 
-from agent.code_runner import run_tests
-from agent.question_bank import QUESTIONS, pick_question
+from backend.practice.runner import run_tests
+from backend.practice.questions import DIFFICULTIES, QUESTIONS, TOPICS, pick_question
 
 
 @pytest.mark.parametrize("q", QUESTIONS, ids=lambda q: q["title"])
@@ -12,9 +12,8 @@ def test_reference_solution_passes(q):
     assert [r for r in outcome["results"] if not r["passed"]] == []
 
 
-@pytest.mark.parametrize("topic", ["Binary Tree", "Binary Search Tree", "Tree Traversal",
-                                   "Tree Recursion", "AVL Tree", "Heap"])
-@pytest.mark.parametrize("difficulty", ["easy", "medium", "hard"])
+@pytest.mark.parametrize("topic", TOPICS[1:])
+@pytest.mark.parametrize("difficulty", DIFFICULTIES)
 def test_every_choice_in_the_ui_has_a_question(topic, difficulty):
     q = pick_question(topic, difficulty)
     assert topic in q["topics"] and q["difficulty"] == difficulty

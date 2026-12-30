@@ -2,8 +2,8 @@ import argparse
 
 from sentence_transformers import SentenceTransformer
 
-from rag.db import MODEL_NAME, connect
-from rag.ingest import KB_ROOT, build_documents
+from backend.rag.db import MODEL_NAME, connect
+from backend.rag.ingest import KB_ROOT, build_documents
 
 
 # ============================================================
@@ -48,7 +48,7 @@ def create_table():
 
             cursor.execute(
                 """
-                CREATE TABLE IF NOT EXISTS tree_documents (
+                CREATE TABLE IF NOT EXISTS documents (
                     id TEXT PRIMARY KEY,
                     content TEXT NOT NULL,
                     source TEXT,
@@ -61,8 +61,8 @@ def create_table():
             cursor.execute(
                 """
                 CREATE INDEX IF NOT EXISTS
-                tree_documents_embedding_hnsw
-                ON tree_documents
+                documents_embedding_hnsw
+                ON documents
                 USING hnsw (embedding vector_cosine_ops);
                 """
             )
@@ -108,7 +108,7 @@ def stored_documents():
 
         return dict(
             connection.execute(
-                "SELECT id, content FROM tree_documents"
+                "SELECT id, content FROM documents"
             ).fetchall()
         )
 
@@ -207,7 +207,7 @@ def build_and_save_index(
 
             # Remove old RAG documents
             cursor.execute(
-                "DELETE FROM tree_documents"
+                "DELETE FROM documents"
             )
 
             for document, vector in zip(
@@ -217,7 +217,7 @@ def build_and_save_index(
 
                 cursor.execute(
                     """
-                    INSERT INTO tree_documents
+                    INSERT INTO documents
                     (
                         id,
                         content,

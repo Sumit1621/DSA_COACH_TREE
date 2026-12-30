@@ -4,8 +4,8 @@ import tempfile
 
 from rank_bm25 import BM25Okapi
 
-from rag.ingest import chunk_text, load_file
-from rag.retriever import tokenize
+from backend.rag.ingest import chunk_text, load_file
+from backend.rag.retriever import tokenize
 
 
 def relevant_excerpts(files, query, max_chunks=4):

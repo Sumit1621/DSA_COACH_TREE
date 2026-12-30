@@ -1,7 +1,7 @@
 """
 Runs a student's code against test cases, in its own process.
 
-Started by code_runner.py. Reads one JSON job from stdin and writes one
+Started by runner.py. Reads one JSON job from stdin and writes one
 JSON result to stdout. Uses only the standard library.
 """
 import collections
@@ -40,8 +40,35 @@ def build_tree(values):
     return nodes[0]
 
 
-def is_node(value):
+class ListNode:
+    def __init__(self, val=0, next=None):
+        self.val = val
+        self.next = next
+
+
+def build_linked_list(values):
+    head = None
+    for value in reversed(values or []):
+        head = ListNode(value, head)
+    return head
+
+
+def is_tree_node(value):
     return all(hasattr(value, name) for name in ("val", "left", "right"))
+
+
+def is_list_node(value):
+    return all(hasattr(value, name) for name in ("val", "next"))
+
+
+def linked_list_to_list(head):
+    values = []
+    while head is not None:
+        values.append(plain(head.val))
+        if len(values) > MAX_NODES:
+            raise ValueError("The returned list is too long or has a cycle.")
+        head = head.next
+    return values
 
 
 def tree_to_list(root):
@@ -67,8 +94,10 @@ def plain(value):
         return value
     if isinstance(value, float):
         return value if math.isfinite(value) else repr(value)
-    if is_node(value):
+    if is_tree_node(value):
         return tree_to_list(value)
+    if is_list_node(value):
+        return linked_list_to_list(value)
     if isinstance(value, (list, tuple, collections.deque)):
         return [plain(v) for v in value]
     if isinstance(value, (set, frozenset)):
@@ -99,11 +128,14 @@ def describe(error):
     return f"{type(error).__name__}: {error}"
 
 
+BUILDERS = {"tree": build_tree, "linked_list": build_linked_list, "value": lambda v: v}
+
+
 def run(job):
     # Names students commonly use without importing them.
     namespace = {
         "__name__": "student_solution",
-        "TreeNode": TreeNode, "deque": collections.deque,
+        "TreeNode": TreeNode, "ListNode": ListNode, "deque": collections.deque,
         "defaultdict": collections.defaultdict, "collections": collections,
         "heapq": heapq, "math": math,
         "List": typing.List, "Optional": typing.Optional, "Dict": typing.Dict,
@@ -124,12 +156,12 @@ def run(job):
         expected = case["expected"]
         try:
             args = [
-                build_tree(value) if kind == "tree" else value
+                BUILDERS[kind](value)
                 for value, kind in zip(json.loads(json.dumps(case["input"])), job["param_types"])
             ]
             actual = function(*args)
-            # An empty tree is None in Python but [] in the test data.
-            if job["return_type"] == "tree":
+            # An empty tree or list is None in Python but [] in the test data.
+            if job["return_type"] != "value":
                 actual, expected = actual or None, expected or []
                 actual = [] if actual is None else plain(actual)
             else:
@@ -149,7 +181,7 @@ def limit_resources():
     try:
         import resource
         resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
-        resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+        resource.setrlimit(resource.RLIMIT_CPU, (5, 6))
     except (ImportError, ValueError, OSError):
         pass
 

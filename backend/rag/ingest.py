@@ -7,7 +7,7 @@ from pypdf import PdfReader
 
 # Absolute, so ingestion works from any working directory.
 KB_ROOT = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
     "knowledge_base"
 )
 
