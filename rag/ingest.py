@@ -5,6 +5,13 @@ import json
 from pypdf import PdfReader
 
 
+# Absolute, so ingestion works from any working directory.
+KB_ROOT = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "knowledge_base"
+)
+
+
 # ============================================================
 # STAGE 1: DATA INGESTION
 # ============================================================
@@ -228,6 +235,11 @@ def chunk_text(
             " ".join(chunk_words)
         )
 
+        # The rest is already covered; another chunk would only
+        # repeat the overlap.
+        if start + chunk_size >= len(words):
+            break
+
         start += step
 
     return chunks
@@ -238,7 +250,7 @@ def chunk_text(
 # ============================================================
 
 def build_documents(
-    kb_root="knowledge_base",
+    kb_root=KB_ROOT,
     chunk_size=200,
     overlap=40
 ):
@@ -253,7 +265,7 @@ def build_documents(
 
     for dirpath, _, filenames in os.walk(kb_root):
 
-        for filename in filenames:
+        for filename in sorted(filenames):
 
             full_path = os.path.join(
                 dirpath,
@@ -263,13 +275,15 @@ def build_documents(
             relative_path = os.path.relpath(
                 full_path,
                 kb_root
-            )
+            ).replace(os.sep, "/")
 
             print(
                 f"[READ] {relative_path}"
             )
 
-            text = load_file(full_path)
+            # PostgreSQL TEXT cannot store NUL characters, which some
+            # PDFs produce.
+            text = load_file(full_path).replace("\x00", "")
 
             if not text.strip():
                 continue

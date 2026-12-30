@@ -280,7 +280,31 @@ Each machine should create its own `.venv` in the project root.
 
 ---
 
-# 🚀 Complete Setup on Another Machine
+# 🐳 Quick Start with Docker (recommended)
+
+Only [Docker Desktop](https://www.docker.com/products/docker-desktop/) is needed. From the project root:
+
+```powershell
+docker compose up --build
+```
+
+Then open <http://localhost:8501>.
+
+`docker-compose.yml` starts everything: PostgreSQL + pgvector, Ollama, the model download, the vector database build and the Streamlit app. No `.env` file is required. The first start downloads several GB; later starts reuse them.
+
+| Command | Purpose |
+|---|---|
+| `docker compose up -d --build` | Start in the background |
+| `docker compose logs -f app` | Follow the app log |
+| `docker compose down` | Stop, keeping all data |
+
+Optional settings (in `.env` or the environment): `OLLAMA_MODEL`, `APP_PORT`, `DB_PASSWORD`. The database password is fixed when the database is first created.
+
+Ollama runs on the CPU in Docker, so answers are slower than with a GPU. For GPU speed, use the manual setup below.
+
+---
+
+# 🚀 Manual Setup (without Docker)
 
 Follow these steps **in order**. This is the recommended procedure for presentation, evaluation, or running the project on a new machine.
 
@@ -367,27 +391,7 @@ pip install -r requirements.txt
 
 Installation may take several minutes because the project uses ML/NLP packages.
 
-### Important dependency note
-
-Before final submission, verify that `requirements.txt` is the cleaned project dependency list rather than an entire `pip freeze` from the developer machine. A dependency list generated from the actual project imports is preferable for reproducible setup.
-
-The core packages used directly by this source code include:
-
-```text
-streamlit
-langchain-core
-langchain-ollama
-langgraph
-sentence-transformers
-rank-bm25
-pypdf
-python-dotenv
-psycopg-binary
-pgvector
-numpy
-```
-
-If the supplied `requirements.txt` has already been cleaned with `pipreqs`, keep the project-tested versions from that file. Do not blindly downgrade packages during presentation unless installation fails.
+`requirements.txt` lists only the direct dependencies, so it installs on Windows, macOS, Linux and in Docker.
 
 ---
 
@@ -439,7 +443,7 @@ Create a file named exactly:
 .env
 ```
 
-in the **project root**, next to `README.md` and `requirements.txt`.
+in the **project root**, next to `README.md` and `requirements.txt`. You can copy `.env.example`.
 
 Example:
 
@@ -857,7 +861,7 @@ New Question
 Question LLM
      |
      v
-QUESTION_DATA metadata extracted
+Reference solution run against the test cases
      |
      +--> current_question
      +--> rubric
@@ -880,7 +884,7 @@ LLM explains result
 CORRECT / PARTIAL / INCORRECT
 ```
 
-The generated `QUESTION_DATA` is parsed internally so the UI can show the problem while the backend keeps the metadata needed for evaluation.
+The question is generated as structured JSON. The UI shows the problem while the backend keeps the metadata needed for evaluation.
 
 ---
 
@@ -1099,25 +1103,26 @@ ollama list
 
 and make sure the configured model matches the value of `OLLAMA_MODEL`.
 
-A smaller or more efficient local model may respond faster, but model changes should be tested because question formatting depends on structured `QUESTION_DATA` output.
+A smaller or more efficient local model may respond faster, but model changes should be tested because question formatting depends on structured JSON output.
 
 ---
 
 # ⚠️ Implementation Notes
 
-## Semantic storage is pgvector
-
-Some comments/docstrings in the project may refer to FAISS. The current source code in this project stores and queries embeddings using:
-
-```text
-PostgreSQL + pgvector
-```
-
-The active semantic retrieval implementation is therefore pgvector-based, not FAISS-based.
-
 ## Code execution
 
-The coding evaluator executes submitted Python code to test the student's solution. This is appropriate for the controlled local project demonstration, but a production deployment should use a sandboxed execution environment with resource and security restrictions.
+Submitted code runs in a separate process with a 5-second limit and without access to the app's environment variables, so infinite loops and crashes cannot take the app down. It is not a full sandbox against deliberately malicious code; do not expose the app publicly.
+
+## Generated questions
+
+The LLM also writes a hidden reference solution. A question is shown only if running that solution confirms its test cases. Otherwise, or if it repeats an earlier question, one from the built-in bank (`agent/question_bank.py`) is used.
+
+## Tests
+
+```powershell
+pip install pytest
+pytest
+```
 
 ## Rebuilding the knowledge base
 
@@ -1182,13 +1187,12 @@ Potential next steps include:
 - persistent long-term student memory in PostgreSQL or another durable store
 - authenticated user profiles
 - isolated sandbox/container execution for submitted code
-- automated test-case validation before exposing questions
 - source citations in the Streamlit UI
 - retrieval quality evaluation
 - reranking after hybrid retrieval
 - conversation history per student
 - support for additional DSA topics beyond Trees
-- automated unit and integration tests
+- automated integration tests
 ---
 # 🏁 Quick Start Summary
 

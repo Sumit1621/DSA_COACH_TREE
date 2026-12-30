@@ -1,7 +1,7 @@
 """
 DSA Coach Tree - Orchestrator
 ==============================
-This is the top-level Supervisor that ties rag_agent.py and
+This is the top-level Supervisor that ties tree_agent.py and
 step_evaluator_agent.py together into one system, matching the
 Supervisor-routed pattern from your architecture reference diagram.
 
@@ -35,12 +35,12 @@ the SAME StepEvaluatorSession, so memory/context stays consistent no
 matter which one you use.
 """
 
+import re
 import uuid
 
 from langchain_core.messages import HumanMessage, AIMessage
 from langgraph.graph import MessagesState, StateGraph, END
 
-# Adjust these two import paths to match your real folder structure.
 from agent.tree_agent import graph as rag_graph
 from agent.step_evaluator_agent import StepEvaluatorSession
 
@@ -50,19 +50,40 @@ from agent.step_evaluator_agent import StepEvaluatorSession
 # (only used by send_message() - the direct action methods below don't
 # need any of this, since a button click is already unambiguous)
 # ============================================================
-NEW_QUESTION_KEYWORDS = [
-    "give me a question", "new question", "next question",
-    "quiz me", "practice question", "another question",
+NEW_QUESTION = re.compile(
+    r"\bquiz me\b|\bpractice (question|problem)"
+    r"|\b(give|ask|generate|create|get|want|new|next|another)\b(\s+[\w-]+){0,5}?\s+(question|problem|challenge)s?\b"
+)
+# "give me an explanation of this problem" is not a request for a new one.
+NOT_NEW_QUESTION = re.compile(r"\b(answer|explain|explanation|solution|help)\b")
+HINT = re.compile(r"\bhints?\b|\bstuck\b|\bhelp me with this\b")
+CODE = re.compile(r"```|^\s*(def\s+\w+\s*\(|class\s+\w+\s*[:(])", re.MULTILINE)
+
+TOPICS = [
+    (r"\bavl\b", "AVL Tree"),
+    (r"\bbst\b|\bbinary search tree", "Binary Search Tree"),
+    (r"\bheap", "Heap"),
+    (r"\btravers|\b(in|pre|post|level)[- ]?order\b", "Tree Traversal"),
+    (r"\brecurs", "Tree Recursion"),
+    (r"\bbinary tree", "Binary Tree"),
 ]
-HINT_KEYWORDS = [
-    "hint", "i'm stuck", "im stuck", "stuck", "help me with this",
-]
+
+
+def parse_question_request(text: str) -> dict:
+    """Topic and difficulty mentioned in e.g. "give me a hard BST question"."""
+    text = text.lower()
+    difficulty = re.search(r"\b(easy|medium|hard)\b", text)
+    return {
+        "topic": next((name for pattern, name in TOPICS if re.search(pattern, text)), "Any Tree Topic"),
+        "difficulty": difficulty.group(1) if difficulty else "easy",
+    }
 
 
 # ============================================================
 # 2. ORCHESTRATOR STATE
 # ============================================================
 class OrchestratorState(MessagesState):
+    attachments: str  # excerpts from files attached in the chat
     mode: str   # "new_question" | "submit_code" | "hint" | "chat"
 
 
@@ -116,20 +137,21 @@ class DSATreeOrchestrator:
     # Supervisor node - rule-based, no LLM call, decides intent
     # --------------------------------------------------------
     def supervisor_node(self, state: OrchestratorState) -> dict:
-        text = state["messages"][-1].content.lower().strip()
+        raw = state["messages"][-1].content
+        text = raw.lower()
+        question_active = self.step_session.current_question is not None
 
-        if any(kw in text for kw in NEW_QUESTION_KEYWORDS):
-            intent = "new_question"
-        elif any(kw in text for kw in HINT_KEYWORDS):
-            intent = "hint"
-        elif self.step_session.current_question is not None:
-            # a question is already active and this doesn't look like a
-            # new-question or hint request -> treat it as an answer
+        # Code first: a comment such as "# next problem" must not reroute it.
+        if question_active and CODE.search(raw):
             intent = "submit_code"
+        elif NEW_QUESTION.search(text) and not NOT_NEW_QUESTION.search(text):
+            intent = "new_question"
+        elif question_active and HINT.search(text):
+            intent = "hint"
         else:
+            # Includes ordinary questions asked while practising.
             intent = "chat"
 
-        print(f"[Supervisor] routing intent -> {intent}")
         return {"mode": intent}
 
     def route_from_supervisor(self, state: OrchestratorState) -> str:
@@ -140,19 +162,16 @@ class DSATreeOrchestrator:
     # --------------------------------------------------------
     def call_rag_agent_node(self, state: OrchestratorState) -> dict:
         user_text = state["messages"][-1].content
-        result = rag_graph.invoke(
-            {"messages": [HumanMessage(content=user_text)]},
-            config=self.rag_config,
-        )
-        answer = result["messages"][-1].content
-        return {"messages": [AIMessage(content=answer)]}
+        if state.get("attachments"):
+            user_text += f"\n\nExcerpts from my attached files:\n{state['attachments']}"
+        return {"messages": [AIMessage(content=self.ask_general_question(user_text))]}
 
     def call_step_evaluator_node(self, state: OrchestratorState) -> dict:
         mode = state["mode"]
         user_text = state["messages"][-1].content
 
         if mode == "new_question":
-            answer = self.step_session.new_question()
+            answer = self.step_session.new_question(**parse_question_request(user_text))
         elif mode == "hint":
             answer = self.step_session.request_hint()
         else:  # submit_code
@@ -163,18 +182,21 @@ class DSATreeOrchestrator:
     # --------------------------------------------------------
     # PUBLIC API #1 - text routing, for a single chat box
     # --------------------------------------------------------
-    def send_message(self, user_text: str) -> str:
+    def send_message(self, user_text: str, attachments: str = "") -> str:
         """
         Send free-text input and let the Supervisor decide what to do
         with it. Use this when your UI is just one chat box.
         """
-        result = self.graph.invoke({"messages": [HumanMessage(content=user_text)]})
+        result = self.graph.invoke({
+            "messages": [HumanMessage(content=user_text)],
+            "attachments": attachments,
+        })
         return result["messages"][-1].content
 
     # --------------------------------------------------------
     # PUBLIC API #2 - direct actions, for a real UI with buttons
     # --------------------------------------------------------
-    def click_new_question(self, topic: str = "any tree topic", difficulty: str = "easy") -> str:
+    def click_new_question(self, topic: str = "Any Tree Topic", difficulty: str = "easy") -> str:
         """Wire this to your 'New Question' button."""
         return self.step_session.new_question(topic=topic, difficulty=difficulty)
 
@@ -197,7 +219,7 @@ class DSATreeOrchestrator:
 
 # ============================================================
 # 4. QUICK MANUAL TEST
-# Run with: python -m agent.orchestrator
+# Run with: python -m agent.supervisor
 # (requires Ollama running locally + your pgvector RAG DB populated)
 # ============================================================
 if __name__ == "__main__":
@@ -211,7 +233,7 @@ if __name__ == "__main__":
     print("\n" + "=" * 70)
     print("2) 'New Question' button click (direct action, bypasses Supervisor)")
     print("=" * 70)
-    print(orchestrator.click_new_question(topic="binary tree traversal", difficulty="easy"))
+    print(orchestrator.click_new_question(topic="Tree Traversal", difficulty="easy"))
 
     print("\n" + "=" * 70)
     print("3) Student pastes code into the chat box (text routing via Supervisor)")

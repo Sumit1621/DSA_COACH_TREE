@@ -1,0 +1,104 @@
+# Starts the complete project:   docker compose up --build
+# Then open:                     http://localhost:8501
+#
+# The first start downloads several GB (images, the LLM and the embedding
+# model). They are kept in volumes, so later starts are quick.
+#
+# Optional settings, from the environment or a .env file:
+#   OLLAMA_MODEL   chat model              (default llama3.2:latest)
+#   APP_PORT       port on this computer   (default 8501)
+#   DB_PASSWORD    database password; fixed when the database is first created
+name: dsa-coach-tree
+
+services:
+  # PostgreSQL + pgvector. Not published, so it cannot clash with a local one.
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_DB: dsa_coach_tree
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-dsa_coach_local}
+    volumes:
+      - db_data:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: the socket answers too early, during first-time setup.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "dsa_coach_tree"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    restart: unless-stopped
+
+  # Local LLM server
+  ollama:
+    image: ollama/ollama:latest
+    volumes:
+      - ollama_data:/root/.ollama
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  # Downloads the model once, then exits
+  ollama-pull:
+    image: ollama/ollama:latest
+    entrypoint: ["ollama", "pull", "${OLLAMA_MODEL:-llama3.2:latest}"]
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+    depends_on:
+      ollama:
+        condition: service_healthy
+    restart: "no"
+
+  # Builds the vector database when the knowledge base changed, then runs the UI
+  app:
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HF_HOME=/models
+        WORKDIR /project
+        COPY requirements.txt .
+        # CPU build of PyTorch: several GB smaller than the default one
+        RUN pip install --no-cache-dir -r requirements.txt \
+            --extra-index-url https://download.pytorch.org/whl/cpu
+        RUN useradd --create-home coach && mkdir /models && chown coach /models
+        COPY agent agent
+        COPY app app
+        COPY rag rag
+        COPY knowledge_base knowledge_base
+        USER coach
+        CMD ["sh", "-c", "python -m rag.embeddings --if-changed && exec streamlit run app/main.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true --browser.gatherUsageStats=false"]
+    environment:
+      DB_HOST: db
+      DB_PORT: "5432"
+      DB_NAME: dsa_coach_tree
+      DB_USER: postgres
+      DB_PASSWORD: ${DB_PASSWORD:-dsa_coach_local}
+      OLLAMA_BASE_URL: http://ollama:11434
+      OLLAMA_MODEL: ${OLLAMA_MODEL:-llama3.2:latest}
+    volumes:
+      - hf_models:/models
+    ports:
+      # Only reachable from this computer: the app runs submitted code.
+      - "127.0.0.1:${APP_PORT:-8501}:8501"
+    depends_on:
+      db:
+        condition: service_healthy
+      ollama-pull:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8501/_stcore/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5m
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+volumes:
+  db_data:
+  ollama_data:
+  hf_models:

@@ -1,32 +1,26 @@
-import os
-import time
-from dotenv import load_dotenv
-import psycopg
-from pgvector.psycopg import register_vector
+import re
+import threading
 
+import psycopg
 from rank_bm25 import BM25Okapi
 
-from sentence_transformers import SentenceTransformer
+from rag.db import MODEL_NAME, connect
 
 
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-load_dotenv()
-
-DB_HOST = os.getenv("DB_HOST", "localhost")
-DB_PORT = os.getenv("DB_PORT", "5433")
-DB_NAME = os.getenv("DB_NAME", "dsa_coach_tree")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASSWORD = os.getenv("DB_PASSWORD")
-
-MODEL_NAME = "all-MiniLM-L6-v2"
+def tokenize(text):
+    """Lowercase words without punctuation, so "tree?" matches "tree"."""
+    return re.findall(r"[a-z0-9]+", text.lower())
 
 
 # ============================================================
 # RETRIEVER
 # ============================================================
+
+EMPTY_DATABASE = (
+    "The knowledge base has not been loaded into PostgreSQL yet. "
+    "Run: python -m rag.embeddings"
+)
+
 
 class Retriever:
 
@@ -35,6 +29,9 @@ class Retriever:
         print(
             "Loading embedding model..."
         )
+
+        # Imported here because it pulls in PyTorch, which is slow to load.
+        from sentence_transformers import SentenceTransformer
 
         self.model = SentenceTransformer(
             MODEL_NAME
@@ -50,12 +47,16 @@ class Retriever:
             f"Loaded {len(self.documents)} documents."
         )
 
+        if not self.documents:
+
+            raise RuntimeError(EMPTY_DATABASE)
+
         # ----------------------------------------------------
         # BM25 INDEX
         # ----------------------------------------------------
 
         tokenized_documents = [
-            document["content"].lower().split()
+            tokenize(document["content"])
             for document in self.documents
         ]
 
@@ -69,37 +70,12 @@ class Retriever:
 
 
     # ========================================================
-    # DATABASE CONNECTION
-    # ========================================================
-
-    def _get_connection(self):
-
-        if not DB_PASSWORD:
-
-            raise ValueError(
-                "DB_PASSWORD is not set in .env"
-            )
-
-        connection = psycopg.connect(
-            host=DB_HOST,
-            port=DB_PORT,
-            dbname=DB_NAME,
-            user=DB_USER,
-            password=DB_PASSWORD
-        )
-
-        register_vector(connection)
-
-        return connection
-
-
-    # ========================================================
     # LOAD DOCUMENTS
     # ========================================================
 
     def _load_documents(self):
 
-        connection = self._get_connection()
+        connection = connect()
 
         try:
 
@@ -118,6 +94,10 @@ class Retriever:
                 )
 
                 rows = cursor.fetchall()
+
+        except psycopg.errors.UndefinedTable:
+
+            raise RuntimeError(EMPTY_DATABASE) from None
 
         finally:
 
@@ -155,7 +135,7 @@ class Retriever:
             convert_to_numpy=True
         )
 
-        connection = self._get_connection()
+        connection = connect()
 
         try:
 
@@ -216,7 +196,7 @@ class Retriever:
         top_k=5
     ):
 
-        tokenized_query = query.lower().split()
+        tokenized_query = tokenize(query)
 
         scores = self.bm25.get_scores(
             tokenized_query
@@ -231,6 +211,10 @@ class Retriever:
         results = []
 
         for index in ranked_indices[:top_k]:
+
+            # No query word appears in this document (or any after it).
+            if scores[index] <= 0:
+                break
 
             document = self.documents[index]
 
@@ -258,18 +242,15 @@ class Retriever:
         top_k=5,
         alpha=0.5
     ):
-        start_time = time.perf_counter()
         semantic_results = self.semantic_search(
             query,
             top_k=top_k
         )
-        semantic_time = time.perf_counter()
 
         keyword_results = self.keyword_search(
             query,
             top_k=top_k
         )
-        keyword_time = time.perf_counter()
         # ----------------------------------------------------
         # Normalize semantic scores
         # ----------------------------------------------------
@@ -346,9 +327,11 @@ class Retriever:
         # Get document information
         # ----------------------------------------------------
 
+        # Use the rows returned by the searches: the database may have
+        # been rebuilt since self.documents was loaded.
         document_map = {
-            document["id"]: document
-            for document in self.documents
+            result["id"]: result
+            for result in keyword_results + semantic_results
         }
 
         ranked_ids = sorted(
@@ -368,7 +351,7 @@ class Retriever:
             results.append(
                 {
                     "id": document["id"],
-                    "text": document["content"],
+                    "text": document["text"],
                     "source": document["source"],
                     "chunk_index": document["chunk_index"],
                     "score": combined[
@@ -376,10 +359,32 @@ class Retriever:
                     ]
                 }
             )
-        total_time = time.perf_counter()
-        print(f"⏱️ RAG TIMING | "f"semantic={semantic_time - start_time:.3f}s | "f"BM25={keyword_time - semantic_time:.3f}s | "f"total={total_time - start_time:.3f}s")
 
         return results
+
+
+# ============================================================
+# SHARED INSTANCE
+# ============================================================
+
+_retriever = None
+_retriever_lock = threading.Lock()
+
+
+def get_retriever():
+    """
+    Create the retriever on first use. A failure (database still
+    starting, not built yet) is not cached, so the next call retries.
+    """
+
+    global _retriever
+
+    with _retriever_lock:
+
+        if _retriever is None:
+            _retriever = Retriever()
+
+        return _retriever
 
 
 # ============================================================

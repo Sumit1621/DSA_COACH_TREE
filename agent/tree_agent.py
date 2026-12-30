@@ -12,7 +12,7 @@ User Question
       v
   RAG Search Tool
       |
-      +--> FAISS semantic search
+      +--> pgvector semantic search
       |
       +--> BM25 keyword search
       |
@@ -26,27 +26,23 @@ User Question
  Final Answer
 """
 
-import os
-from langchain_core.messages import SystemMessage
+from langchain_core.messages import SystemMessage, trim_messages
+from langchain_core.messages.utils import count_tokens_approximately
 from langchain_core.tools import tool
-from langchain_ollama import ChatOllama
 from langgraph.graph import MessagesState, StateGraph, START, END
 from langgraph.prebuilt import ToolNode, tools_condition
 from langgraph.checkpoint.memory import InMemorySaver
 
-from rag.retriever import Retriever
+from agent.llm import make_llm
+from rag.retriever import get_retriever
 # ============================================================
 # 1. CONFIGURATION
 # ============================================================
-OLLAMA_MODEL = os.getenv(
-    "OLLAMA_MODEL",
-    "llama3.2:latest")
+# Older turns beyond this are dropped so that the newest question and its
+# retrieved chunks always fit in the model's context window.
+MAX_HISTORY_TOKENS = 5500
 # ============================================================
-# 2. LOAD OUR EXISTING RAG RETRIEVER
-# ============================================================
-retriever = Retriever()
-# ============================================================
-# 3. CREATE RAG TOOL
+# 2. CREATE RAG TOOL
 # ============================================================
 @tool
 def search_tree_knowledge(query: str) -> str:
@@ -58,10 +54,10 @@ def search_tree_knowledge(query: str) -> str:
     interview questions, or related DSA topics.
 
     The tool performs hybrid retrieval using:
-    - FAISS semantic/embedding search
+    - pgvector semantic/embedding search
     - BM25 keyword search
     """
-    results = retriever.hybrid_search(
+    results = get_retriever().hybrid_search(
         query=query,
         top_k=5,
         alpha=0.5)
@@ -85,15 +81,13 @@ Content:
 
     return "\n".join(formatted_results)
 # ============================================================
-# 4. REGISTER TOOLS
+# 3. REGISTER TOOLS
 # ============================================================
 tools = [search_tree_knowledge]
 # ============================================================
-# 5. CREATE LLM
+# 4. CREATE LLM
 # ============================================================
-llm = ChatOllama(
-    model=OLLAMA_MODEL,
-    temperature=0)
+llm = make_llm()
 # Bind tools to the LLM.
 # This allows the LLM to request:
 #
@@ -102,7 +96,7 @@ llm = ChatOllama(
 # when it decides that retrieval is necessary.
 llm_with_tools = llm.bind_tools(tools)
 # ============================================================
-# 6. SYSTEM PROMPT
+# 5. SYSTEM PROMPT
 # ============================================================
 SYSTEM_PROMPT = """
 You are the DSA Coach Tree Retrieval Agent.
@@ -145,7 +139,7 @@ IMPORTANT RULES:
 You are a learning coach, not just a search engine.
 """
 # ============================================================
-# 7. AGENT NODE
+# 6. AGENT NODE
 # ============================================================
 def call_model(state: MessagesState):
     """
@@ -158,11 +152,18 @@ def call_model(state: MessagesState):
     If it requests the tool, LangGraph routes execution
     to the ToolNode.
     """
-    messages = [SystemMessage(content=SYSTEM_PROMPT)] + state["messages"]
+    history = trim_messages(
+        state["messages"],
+        strategy="last",
+        token_counter=count_tokens_approximately,
+        max_tokens=MAX_HISTORY_TOKENS,
+        start_on="human",
+    ) or state["messages"]
+    messages = [SystemMessage(content=SYSTEM_PROMPT)] + history
     response = llm_with_tools.invoke(messages)
     return {"messages": [response]}
 # ============================================================
-# 8. CREATE LANGGRAPH
+# 7. CREATE LANGGRAPH
 # ============================================================
 builder = StateGraph(MessagesState)
 # Agent node
@@ -170,7 +171,7 @@ builder.add_node("agent", call_model)
 # Tool execution node
 builder.add_node("tools", ToolNode(tools))
 # ============================================================
-# 9. GRAPH EDGES
+# 8. GRAPH EDGES
 # ============================================================
 # Start -> Agent
 builder.add_edge(START, "agent")
@@ -194,18 +195,18 @@ builder.add_edge(
     "tools",
     "agent")
 # ============================================================
-# 10. MEMORY / CHECKPOINT
+# 9. MEMORY / CHECKPOINT
 # ============================================================
 
 # This provides short-term conversation memory
 # while the application is running.
 checkpointer = InMemorySaver()
 # ============================================================
-# 11. COMPILE GRAPH
+# 10. COMPILE GRAPH
 # ============================================================
 graph = builder.compile(checkpointer=checkpointer)
 # ============================================================
-# 12. OPTIONAL GRAPH VISUALIZATION
+# 11. OPTIONAL GRAPH VISUALIZATION
 # ============================================================
 def show_graph():
     """

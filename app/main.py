@@ -30,6 +30,7 @@ Coding practice:
 """
 
 import sys
+import uuid
 from pathlib import Path
 
 import streamlit as st
@@ -51,6 +52,8 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from agent.supervisor import DSATreeOrchestrator
 from app.code_page import render_code_page
+from rag.attachments import relevant_excerpts
+from rag.retriever import get_retriever
 
 # ============================================================
 # 3. PAGE CONFIG
@@ -62,13 +65,6 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
-
-
-# ============================================================
-# 4. IMPORT CODE PAGE RENDER FUNCTION
-# ============================================================
-
-# from app.code_page import render_code_page
 
 
 # ============================================================
@@ -106,18 +102,6 @@ st.markdown(
 
 
     /* ======================================================
-       FILE UPLOADER
-       ====================================================== */
-
-    .upload-box {
-        padding: 10px;
-        border-radius: 10px;
-        border: 1px solid rgba(128, 128, 128, 0.25);
-        margin-bottom: 8px;
-    }
-
-
-    /* ======================================================
        CHAT INPUT
        ====================================================== */
 
@@ -135,31 +119,29 @@ st.markdown(
 # 6. SESSION STATE
 # ============================================================
 
-if "orchestrator" not in st.session_state:
+def new_chat():
+    """
+    Each chat owns its orchestrator, so reopening one from the history
+    continues with that chat's memory instead of another chat's.
+    """
+    return {
+        "id": str(uuid.uuid4()),
+        "title": None,
+        "messages": [],
+        "pending": None,
+        "orchestrator": DSATreeOrchestrator(),
+    }
 
-    st.session_state.orchestrator = (
-        DSATreeOrchestrator()
-    )
+
+if "chat" not in st.session_state:
+
+    st.session_state.chat = new_chat()
 
 
-if "messages" not in st.session_state:
-
-    st.session_state.messages = []
-
-
+# Keyed by id, not title: two chats may start with the same question.
 if "chat_sessions" not in st.session_state:
 
     st.session_state.chat_sessions = {}
-
-
-if "current_chat" not in st.session_state:
-
-    st.session_state.current_chat = None
-
-
-if "new_chat_mode" not in st.session_state:
-
-    st.session_state.new_chat_mode = True
 
 
 if "show_file_uploader" not in st.session_state:
@@ -216,7 +198,7 @@ with st.sidebar:
 
     if st.button(
         "💬 Q&A",
-        use_container_width=True,
+        width="stretch",
         key="sidebar_qa",
     ):
 
@@ -231,7 +213,7 @@ with st.sidebar:
 
     if st.button(
         "💻 Code",
-        use_container_width=True,
+        width="stretch",
         key="sidebar_code",
     ):
 
@@ -246,8 +228,10 @@ with st.sidebar:
 
     st.button(
         "👤 Profile",
-        use_container_width=True,
+        width="stretch",
         key="sidebar_profile",
+        disabled=True,
+        help="Not available yet",
     )
 
 
@@ -257,20 +241,11 @@ with st.sidebar:
 
     if st.button(
         "➕ New Chat",
-        use_container_width=True,
+        width="stretch",
         key="sidebar_new_chat",
     ):
 
-        st.session_state.messages = []
-
-        st.session_state.current_chat = None
-
-        st.session_state.new_chat_mode = True
-
-        # Fresh RAG conversation
-        st.session_state.orchestrator = (
-            DSATreeOrchestrator()
-        )
+        st.session_state.chat = new_chat()
 
         st.session_state.current_page = "chat"
 
@@ -283,8 +258,10 @@ with st.sidebar:
 
     st.button(
         "⚙️ Settings",
-        use_container_width=True,
+        width="stretch",
         key="sidebar_settings",
+        disabled=True,
+        help="Not available yet",
     )
 
 
@@ -294,8 +271,10 @@ with st.sidebar:
 
     st.button(
         "🚪 Logout",
-        use_container_width=True,
+        width="stretch",
         key="sidebar_logout",
+        disabled=True,
+        help="Not available yet",
     )
 
 
@@ -319,26 +298,26 @@ with st.sidebar:
         )
 
 
-        filtered_titles = []
-
-        for title in st.session_state.chat_sessions:
-
-            if search_text.lower() in title.lower():
-
-                filtered_titles.append(title)
+        filtered_chats = [
+            chat
+            for chat in reversed(st.session_state.chat_sessions.values())
+            if search_text.lower() in chat["title"].lower()
+        ]
 
 
-        if not filtered_titles:
+        if not filtered_chats:
 
             st.caption(
-                "No chats yet."
+                "No matching chats."
+                if st.session_state.chat_sessions
+                else "No chats yet."
             )
 
         else:
 
-            for index, title in enumerate(
-                filtered_titles
-            ):
+            for chat in filtered_chats:
+
+                title = chat["title"]
 
                 display_title = (
                     title[:35] + "..."
@@ -349,18 +328,11 @@ with st.sidebar:
 
                 if st.button(
                     display_title,
-                    key=f"history_{index}_{title}",
-                    use_container_width=True,
+                    key=f"history_{chat['id']}",
+                    width="stretch",
                 ):
 
-                    st.session_state.current_chat = title
-
-                    st.session_state.messages = (
-                        st.session_state
-                        .chat_sessions[title]
-                    )
-
-                    st.session_state.new_chat_mode = False
+                    st.session_state.chat = chat
 
                     st.session_state.current_page = "chat"
 
@@ -378,11 +350,29 @@ if st.session_state.current_page == "code":
 # ============================================================
 
 
+chat = st.session_state.chat
+
+
+# Load the knowledge base up front, so a setup problem is reported here
+# instead of in the middle of an answer.
+try:
+
+    with st.spinner("🌳 Loading the knowledge base..."):
+
+        get_retriever()
+
+except Exception as error:
+
+    st.warning(
+        f"The knowledge base is not available: {error}"
+    )
+
+
 # ============================================================
 # WELCOME SCREEN
 # ============================================================
 
-if not st.session_state.messages:
+if not chat["messages"]:
 
     st.markdown(
         """
@@ -404,7 +394,7 @@ if not st.session_state.messages:
 
 else:
 
-    for message in st.session_state.messages:
+    for message in chat["messages"]:
 
         role = message["role"]
 
@@ -426,16 +416,47 @@ else:
 
 
 # ============================================================
+# ANSWER THE PENDING QUESTION
+# ============================================================
+
+if chat["pending"]:
+
+    with st.chat_message("assistant"), st.spinner("🌳 Thinking..."):
+
+        try:
+
+            reply = chat["orchestrator"].send_message(
+                chat["pending"],
+                attachments=relevant_excerpts(
+                    st.session_state.uploaded_files,
+                    chat["pending"],
+                ),
+            )
+
+        except Exception as error:
+
+            reply = (
+                "⚠️ I couldn't process your question.\n\n"
+                f"Error: `{error}`"
+            )
+
+    chat["messages"].append(
+        {
+            "role": "assistant",
+            "content": reply,
+        }
+    )
+
+    chat["pending"] = None
+
+    st.rerun()
+
+
+# ============================================================
 # 12. FILE UPLOAD
 # ============================================================
 
 if st.session_state.show_file_uploader:
-
-    st.markdown(
-        '<div class="upload-box">',
-        unsafe_allow_html=True,
-    )
-
 
     uploaded_files = st.file_uploader(
         "Select files",
@@ -447,7 +468,6 @@ if st.session_state.show_file_uploader:
             "json",
             "py",
             "ipynb",
-            "docx",
         ],
         accept_multiple_files=True,
         label_visibility="visible",
@@ -455,18 +475,16 @@ if st.session_state.show_file_uploader:
     )
 
 
-    st.markdown(
-        "</div>",
-        unsafe_allow_html=True,
-    )
-
+    # Also when empty, so a removed file is no longer used.
+    st.session_state.uploaded_files = [
+        (file.name, file.getvalue())
+        for file in uploaded_files
+    ]
 
     if uploaded_files:
 
-        st.session_state.uploaded_files = uploaded_files
-
         st.success(
-            f"{len(uploaded_files)} file(s) selected."
+            f"{len(uploaded_files)} file(s) attached to your questions."
         )
 
         for file in uploaded_files:
@@ -495,7 +513,7 @@ with col_plus:
     if st.button(
         "＋",
         help="Attach files",
-        use_container_width=True,
+        width="stretch",
         key="chat_plus_button",
     ):
 
@@ -526,7 +544,7 @@ with col_voice:
     voice_clicked = st.button(
         "🎤",
         help="Voice input",
-        use_container_width=True,
+        width="stretch",
         key="chat_voice_button",
     )
 
@@ -544,86 +562,23 @@ if voice_clicked:
 
 if prompt:
 
-    # --------------------------------------------------------
-    # Create new chat
-    # --------------------------------------------------------
+    if chat["title"] is None:
 
-    if st.session_state.new_chat_mode:
+        title = " ".join(prompt.split())
 
-        title = prompt.strip()
+        chat["title"] = title[:45] + "..." if len(title) > 45 else title
 
-        if len(title) > 45:
-
-            title = title[:45] + "..."
-
-        st.session_state.current_chat = title
-
-        st.session_state.chat_sessions[
-            title
-        ] = []
-
-        st.session_state.new_chat_mode = False
+        st.session_state.chat_sessions[chat["id"]] = chat
 
 
-    # --------------------------------------------------------
-    # User message
-    # --------------------------------------------------------
-
-    st.session_state.messages.append(
+    # Rerun so the question is visible while the answer is generated.
+    chat["messages"].append(
         {
             "role": "user",
             "content": prompt,
         }
     )
 
-
-    # --------------------------------------------------------
-    # RAG Agent
-    # --------------------------------------------------------
-
-    with st.spinner(
-        "🌳 Searching your Tree knowledge base..."
-    ):
-
-        try:
-
-            reply = (
-                st.session_state
-                .orchestrator
-                .send_message(prompt)
-            )
-
-        except Exception as error:
-
-            reply = (
-                "⚠️ I couldn't process your question.\n\n"
-                f"Error: `{error}`"
-            )
-
-
-    # --------------------------------------------------------
-    # Assistant response
-    # --------------------------------------------------------
-
-    st.session_state.messages.append(
-        {
-            "role": "assistant",
-            "content": reply,
-        }
-    )
-
-
-    # --------------------------------------------------------
-    # Save history
-    # --------------------------------------------------------
-
-    st.session_state.chat_sessions[
-        st.session_state.current_chat
-    ] = st.session_state.messages
-
-
-    # --------------------------------------------------------
-    # Rerun
-    # --------------------------------------------------------
+    chat["pending"] = prompt
 
     st.rerun()

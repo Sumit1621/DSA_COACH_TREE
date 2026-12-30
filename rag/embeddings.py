@@ -1,27 +1,9 @@
-import os
-
-from dotenv import load_dotenv
-import psycopg
-from pgvector.psycopg import register_vector
+import argparse
 
 from sentence_transformers import SentenceTransformer
 
-from rag.ingest import build_documents
-
-
-# ============================================================
-# CONFIGURATION
-# ============================================================
-
-load_dotenv()
-
-DB_HOST = os.getenv("DB_HOST", "localhost")
-DB_PORT = os.getenv("DB_PORT", "5433")
-DB_NAME = os.getenv("DB_NAME", "dsa_coach_tree")
-DB_USER = os.getenv("DB_USER", "postgres")
-DB_PASSWORD = os.getenv("DB_PASSWORD")
-
-MODEL_NAME = "all-MiniLM-L6-v2"
+from rag.db import MODEL_NAME, connect
+from rag.ingest import KB_ROOT, build_documents
 
 
 # ============================================================
@@ -49,40 +31,20 @@ def get_model():
 
 
 # ============================================================
-# DATABASE CONNECTION
-# ============================================================
-
-def get_connection():
-
-    if not DB_PASSWORD:
-        raise ValueError(
-            "DB_PASSWORD is not set in the .env file."
-        )
-
-    connection = psycopg.connect(
-        host=DB_HOST,
-        port=DB_PORT,
-        dbname=DB_NAME,
-        user=DB_USER,
-        password=DB_PASSWORD
-    )
-
-    register_vector(connection)
-
-    return connection
-
-
-# ============================================================
 # CREATE TABLE
 # ============================================================
 
 def create_table():
 
-    connection = get_connection()
+    connection = connect(with_vector=False)
 
     try:
 
         with connection.cursor() as cursor:
+
+            cursor.execute(
+                "CREATE EXTENSION IF NOT EXISTS vector;"
+            )
 
             cursor.execute(
                 """
@@ -137,8 +99,27 @@ def embed_texts(texts):
 # BUILD PGVECTOR DATABASE
 # ============================================================
 
+def stored_documents():
+    """Return {id: content} for everything already in the database."""
+
+    connection = connect()
+
+    try:
+
+        return dict(
+            connection.execute(
+                "SELECT id, content FROM tree_documents"
+            ).fetchall()
+        )
+
+    finally:
+
+        connection.close()
+
+
 def build_and_save_index(
-    kb_root="knowledge_base"
+    kb_root=KB_ROOT,
+    only_if_changed=False
 ):
 
     print()
@@ -175,6 +156,17 @@ def build_and_save_index(
 
         return
 
+    if only_if_changed and stored_documents() == {
+        document["id"]: document["text"]
+        for document in documents
+    }:
+
+        print(
+            "Knowledge base unchanged - keeping existing embeddings."
+        )
+
+        return
+
     # --------------------------------------------------------
     # Generate embeddings
     # --------------------------------------------------------
@@ -207,7 +199,7 @@ def build_and_save_index(
         "STEP 3: Storing embeddings in PostgreSQL..."
     )
 
-    connection = get_connection()
+    connection = connect()
 
     try:
 
@@ -272,4 +264,14 @@ def build_and_save_index(
 
 if __name__ == "__main__":
 
-    build_and_save_index()
+    parser = argparse.ArgumentParser()
+
+    parser.add_argument(
+        "--if-changed",
+        action="store_true",
+        help="skip the rebuild when the database already matches"
+    )
+
+    build_and_save_index(
+        only_if_changed=parser.parse_args().if_changed
+    )
