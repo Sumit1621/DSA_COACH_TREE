@@ -69,7 +69,7 @@ services:
         COPY rag rag
         COPY knowledge_base knowledge_base
         USER coach
-        CMD ["sh", "-c", "python -m rag.embeddings --if-changed && exec streamlit run app/main.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true --browser.gatherUsageStats=false"]
+        CMD ["sh", "-c", "python -m rag.embeddings --if-changed && exec streamlit run app/main.py --server.address=0.0.0.0 --server.port=8501 --server.headless=true --server.fileWatcherType=none --browser.gatherUsageStats=false"]
     environment:
       DB_HOST: db
       DB_PORT: "5432"
