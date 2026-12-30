@@ -29,10 +29,10 @@ const store = {
 
 /* ---------------------------------------------------------- navigation */
 function showView() {
-  let view = location.hash.slice(1);
+  let view = location.hash.slice(1) || "home";
   if (view === "solve" && !question) view = "problems";
-  if (!["problems", "solve", "ask"].includes(view)) view = "problems";
-  for (const id of ["problems", "solve", "ask"]) $(id).hidden = id !== view;
+  if (!["home", "problems", "solve", "ask"].includes(view)) view = "home";
+  for (const id of ["home", "problems", "solve", "ask"]) $(id).hidden = id !== view;
   const section = view === "solve" ? "problems" : view;
   document.querySelectorAll("nav a").forEach((a) => {
     if (a.dataset.view === section) a.setAttribute("aria-current", "page");
@@ -40,6 +40,12 @@ function showView() {
   });
 }
 window.addEventListener("hashchange", showView);
+
+$("theme").onclick = () => {
+  const root = document.documentElement;
+  root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+  store.set("theme", root.dataset.theme);
+};
 
 /* -------------------------------------------------------------- status */
 async function pollStatus() {
@@ -101,7 +107,7 @@ function renderMessage(message) {
   if (message.error) node.append(el("p", { className: "error", textContent: `No answer: ${message.error}` }));
   if (message.sources?.length && !message.status) {
     node.append(el("details", { className: "passages" },
-      el("summary", { textContent: `Notes used (${message.sources.length})` }),
+      el("summary", { textContent: `See the ${message.sources.length} notes behind this answer` }),
       ...message.sources.map((s) => el("figure", {},
         el("figcaption", { textContent: s.file.split("/").pop() }), el("blockquote", { textContent: s.text })))));
   }
@@ -129,6 +135,7 @@ function renderFiles() {
 function fitComposer() {
   const box = $("message");
   box.style.height = "auto";
+  if (!box.scrollHeight) return; // not visible yet
   box.style.height = `${Math.min(box.scrollHeight, 180)}px`;
 }
 
@@ -221,37 +228,128 @@ $("file-input").onchange = (event) => {
 let exercises = [];
 let question = null;
 const solved = new Set(JSON.parse(store.get("solved") || "[]")); // titles, in this browser
+let difficulty = ""; // chosen filter, "" for all
+const DIFFICULTY_COLOURS = { easy: "green", medium: "yellow", hard: "red" };
+const capital = (text) => text[0].toUpperCase() + text.slice(1);
+
+const iconBox = (topic) => el("span", { className: `icon-box ${topicColour(topic)}`, innerHTML: topicIcon(topic) });
+const badge = (text, colour) => el("span", { className: `badge ${colour}`, textContent: text });
+
+function setBar(bar, done, total) { bar.style.width = `${total ? (100 * done) / total : 0}%`; }
+
+function renderHome() {
+  $("topics").replaceChildren(...TOPIC_GROUPS.map((group) => el("section", { className: `group ${group.colour}` },
+    el("h2", { textContent: group.name }),
+    el("ul", { className: "tiles" }, ...group.topics.map((topic) => {
+      const all = exercises.filter((e) => e.topics.includes(topic));
+      const done = all.filter((e) => solved.has(e.title)).length;
+      const bar = el("i");
+      setBar(bar, done, all.length);
+      return el("li", {}, el("button", { type: "button", onclick: () => showTopic(topic) },
+        iconBox(topic), el("strong", { textContent: topic }),
+        el("small", { textContent: done ? `${done} of ${all.length} solved` : `${all.length} problems` }),
+        el("div", { className: "meter" }, bar)));
+    })))));
+  $("continue").hidden = !question;
+  if (question) {
+    const topic = question.topic;
+    $("continue").replaceChildren(iconBox(topic),
+      el("span", {}, el("small", { textContent: "Continue where you stopped" }), el("strong", { textContent: question.title })),
+      el("em", { textContent: "Open" }));
+  }
+}
+$("continue").onclick = () => { location.hash = "#solve"; };
+
+function showTopic(topic) {
+  $("search").value = "";
+  $("topic").value = topic;
+  difficulty = "";
+  renderList();
+  location.hash = "#problems";
+  $("problems").scrollTop = 0;
+}
 
 function renderList() {
   const text = $("search").value.trim().toLowerCase();
   const topic = $("topic").value;
-  const difficulty = $("difficulty").value;
   const shown = exercises.filter((e) =>
     e.title.toLowerCase().includes(text) &&
     (topic === "Any topic" || e.topics.includes(topic)) &&
     (!difficulty || e.difficulty === difficulty));
-  $("rows").replaceChildren(...shown.map((e) => el("tr", {},
-    el("td", {}, el("button", { type: "button", textContent: e.title, onclick: () => openProblem({ title: e.title }) })),
-    el("td", { textContent: e.topics.join(", ") }),
-    el("td", { className: e.difficulty, textContent: e.difficulty }),
-    el("td", { className: "done", textContent: solved.has(e.title) ? "Solved" : "" }))));
+  $("rows").replaceChildren(...shown.map((e) => el("li", {},
+    el("button", { type: "button", onclick: () => openProblem({ title: e.title }) },
+      iconBox(e.topics[0]),
+      el("span", {}, el("strong", { textContent: e.title }), el("small", { textContent: e.topics.join(", ") })),
+      badge(capital(e.difficulty), DIFFICULTY_COLOURS[e.difficulty]),
+      el("em", { textContent: solved.has(e.title) ? "Solved" : "" })))));
+  $("difficulty").replaceChildren(...["", "easy", "medium", "hard"].map((value) => {
+    const button = el("button", { type: "button", textContent: value ? capital(value) : "All" });
+    button.setAttribute("aria-pressed", String(value === difficulty));
+    button.onclick = () => { difficulty = value; renderList(); };
+    return button;
+  }));
   $("no-rows").hidden = shown.length > 0;
-  $("progress").textContent = `${exercises.filter((e) => solved.has(e.title)).length} of ${exercises.length} solved`;
+  const done = exercises.filter((e) => solved.has(e.title)).length;
+  $("progress").textContent = `${done} of ${exercises.length} solved`;
+  setBar($("progress-bar"), done, exercises.length);
 }
 $("filters").oninput = renderList;
 $("filters").onsubmit = (event) => event.preventDefault();
+
+/* The search box on the home page finds problems and asks questions. */
+function ask(text) {
+  if (!text.trim() || answering) return;
+  $("finder-input").value = "";
+  $("finder-list").hidden = true;
+  openChat(null);
+  location.hash = "#ask";
+  send(text);
+}
+function renderFinder() {
+  const text = $("finder-input").value.trim();
+  const words = text.toLowerCase().split(/\s+/);
+  const found = exercises.filter((e) => {
+    const all = `${e.title} ${e.topics.join(" ")}`.toLowerCase();
+    return words.every((word) => all.includes(word));
+  }).slice(0, 5);
+  const option = (label, note, onclick) => el("li", {}, el("button", { type: "button", onclick },
+    el("b", { textContent: label }), el("span", { textContent: note })));
+  $("finder-list").hidden = !text;
+  $("finder-list").replaceChildren(
+    ...found.map((e) => option(e.title, capital(e.difficulty), () => {
+      $("finder-input").value = "";
+      $("finder-list").hidden = true;
+      openProblem({ title: e.title });
+    })),
+    option(text, "Ask this", () => ask(text)));
+}
+$("finder-input").oninput = renderFinder;
+$("finder").onsubmit = (event) => { event.preventDefault(); ask($("finder-input").value); };
+$("finder").onkeydown = (event) => {
+  if (event.key === "Escape") $("finder-list").hidden = true;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+  if (!step) return;
+  event.preventDefault();
+  const stops = [$("finder-input"), ...$("finder-list").querySelectorAll("button")];
+  stops[(stops.indexOf(document.activeElement) + step + stops.length) % stops.length].focus();
+};
+document.addEventListener("click", (event) => { if (!$("finder").contains(event.target)) $("finder-list").hidden = true; });
 
 async function openProblem(request) {
   showError("list-error", "");
   try {
     question = await api("api/practice/new", request);
     renderQuestion();
+    renderHome();
     location.hash = "#solve";
     $("code").focus();
-  } catch (error) { showError("list-error", error.message); }
+  } catch (error) {
+    location.hash = "#problems";
+    showError("list-error", error.message);
+  }
 }
-$("generate").onclick = () => busy($("generate"), "Generating, please wait", "list-error", () =>
-  openProblem({ topic: $("topic").value, difficulty: $("difficulty").value || "easy", ai: true }));
+$("generate").onclick = () => busy($("generate"), "Writing it, please wait", "list-error", () =>
+  openProblem({ topic: $("topic").value, difficulty: difficulty || "easy", ai: true }));
 
 function showError(id, message) {
   $(id).textContent = message;
@@ -296,7 +394,7 @@ const codeKey = () => `code:${question.title}`;
 function setCode(text) { $("code").value = text; paintCode(); }
 
 function renderQuestion() {
-  $("q-meta").textContent = `${question.topic}, ${question.difficulty}`;
+  $("q-tags").replaceChildren(badge(capital(question.difficulty), DIFFICULTY_COLOURS[question.difficulty]), badge(question.topic, topicColour(question.topic)));
   $("q-title").textContent = question.title;
   $("q-statement").textContent = question.statement;
   $("q-rubric").replaceChildren(...question.rubric.map((item) => el("li", { textContent: item })));
@@ -304,7 +402,7 @@ function renderQuestion() {
     el("section", { className: "example" }, el("h2", { textContent: `Example ${i + 1}` }),
       ...caseView(item, ["returns", item.expected]))));
   $("hints").replaceChildren();
-  $("results").replaceChildren(el("p", { className: "quiet", textContent: "Run your code to see the test results." }));
+  $("results").replaceChildren(el("p", { className: "quiet", textContent: "Your test results appear here after you run your code." }));
   showError("solve-error", "");
   setCode(store.get(codeKey()) || starter());
 }
@@ -317,16 +415,26 @@ $("hint").onclick = () => busy($("hint"), "Writing a hint", "solve-error", async
 
 $("reset").onclick = () => { if (confirm("Delete your code for this problem?")) setCode(starter()); };
 
+/* The next unsolved problem, starting after the current one. */
+function nextProblem() {
+  const at = exercises.findIndex((e) => e.title === question.title);
+  return [...exercises.slice(at + 1), ...exercises.slice(0, at + 1)]
+    .find((e) => !solved.has(e.title) && e.title !== question.title);
+}
+
 function renderResults(graded) {
   const results = graded.results || [];
   const passed = results.filter((item) => item.passed).length;
-  $("results").replaceChildren(el("h2", {
-    className: graded.verdict.toLowerCase(),
-    textContent: graded.error ? "Error" : `${passed} of ${results.length} tests passed`,
-  }));
+  const correct = graded.verdict === "CORRECT";
+  const banner = el("div", { className: `verdict ${correct ? "green" : graded.verdict === "PARTIAL" ? "yellow" : "red"}` },
+    el("h2", { textContent: graded.error ? "Your code did not run"
+      : correct ? `Solved. All ${results.length} tests passed` : `${passed} of ${results.length} tests passed` }));
+  const next = correct && nextProblem();
+  if (next) banner.append(el("button", { className: "primary", textContent: `Next: ${next.title}`, onclick: () => openProblem({ title: next.title }) }));
+  $("results").replaceChildren(banner);
   if (graded.error) $("results").append(el("p", { className: "error mono", textContent: graded.error }));
   results.forEach((item, i) => $("results").append(el("details", { className: item.passed ? "pass" : "fail", open: !item.passed },
-    el("summary", {}, el("span", { className: "mark", textContent: item.passed ? "Passed" : "Failed" }), `Test ${i + 1}`),
+    el("summary", {}, badge(item.passed ? "Passed" : "Failed", item.passed ? "green" : "red"), `Test ${i + 1}`),
     el("div", { className: "example" }, ...caseView(item, ["expected", item.expected], ["returned", item.actual])))));
 }
 
@@ -340,9 +448,10 @@ function run() {
       solved.add(question.title);
       store.set("solved", JSON.stringify([...solved]));
       renderList();
+      renderHome();
     }
     const note = el("div", { className: "working", textContent: "Writing feedback" });
-    $("results").querySelector("h2").after(note);
+    $("results").querySelector(".verdict").after(note);
     // Not awaited: the learner can edit and run again meanwhile.
     api("api/practice/feedback", {})
       .then(({ text }) => { if (asked === question) { note.className = "body"; note.innerHTML = markdown(text); } })
@@ -389,21 +498,20 @@ code.onkeydown = (event) => {
 
 /* --------------------------------------------------------------- start */
 async function start() {
-  $("starters").append(...STARTERS.map((text) =>
-    el("li", {}, el("button", { type: "button", textContent: text, onclick: () => send(text) }))));
+  $("starters").append(...STARTERS.map((text) => el("button", { type: "button", textContent: text, onclick: () => ask(text) })));
   pollStatus();
   renderChatList();
   try {
     const state = await api("api/state");
     const options = (items) => items.map((item) => el("option", { value: item, textContent: item }));
     $("topic").append(...options(state.topics));
-    $("difficulty").append(...options(state.difficulties));
     exercises = state.exercises;
     renderList();
     chats = state.chats;
     renderChatList();
     question = state.question;
     if (question) renderQuestion();
+    renderHome();
   } catch (error) { showError("list-error", error.message); }
   showView();
 }

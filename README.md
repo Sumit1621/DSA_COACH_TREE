@@ -1,4 +1,4 @@
-<img src="frontend/logo.svg" alt="" width="64">
+<img src="frontend/wordmark.svg" alt="" width="280">
 
 # Traverse
 

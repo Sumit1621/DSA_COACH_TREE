@@ -6,96 +6,121 @@
 <title>Traverse</title>
 <link rel="icon" href="logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="style.css">
+<script src="theme.js"></script>
 </head>
 <body>
 <header class="bar">
-  <a class="brand" href="#problems"><img src="logo.svg" alt="" width="24" height="24">Traverse</a>
+  <a class="brand" href="#home"><svg viewBox="-5 18 351 70" role="img" aria-label="Traverse"><g id="wordmark"><g fill="none" stroke="currentColor" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 27V65a12 12 0 0 0 12 12M2 43H24M41 43V77M41 61a18 18 0 0 1 17-18M103 43V77"/><circle cx="86" cy="60" r="17"/><path transform="translate(8)" d="M171 60H205A17 17 0 1 0 200 72M224 43V77M224 61a18 18 0 0 1 17-18M277 49C275 45 271 43 266 43C259 43 255 46.5 255 51C255 56 259 58.5 266.5 60C274 61.5 278 64 278 69C278 74 273.5 77 266.5 77C261 77 256.5 75 254.5 70.5M294 60H328A17 17 0 1 0 323 72"/></g><g transform="translate(4)"><path d="M121 43L137 77L153 43" fill="none" stroke="#1f6fe5" stroke-width="7" stroke-linejoin="round"/><circle cx="121" cy="43" r="8.5" fill="#ea4c3b"/><circle cx="153" cy="43" r="8.5" fill="#f6b51e"/><circle cx="137" cy="77" r="8.5" fill="#1f9d57"/></g></g></svg></a>
   <nav aria-label="Main">
+    <a href="#home" data-view="home">Home</a>
     <a href="#problems" data-view="problems">Problems</a>
     <a href="#ask" data-view="ask">Ask</a>
   </nav>
   <p id="status" class="status" aria-live="polite"></p>
+  <button id="theme" class="icon-button" type="button" aria-label="Switch between light and dark">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"/></svg>
+  </button>
 </header>
 
-<main id="problems" class="view list" hidden>
-  <div class="list-head">
-    <h1>Problems</h1>
-    <span id="progress"></span>
+<main id="home" class="view home" hidden>
+  <section class="hero">
+    <svg class="hero-logo" viewBox="-5 18 351 70" aria-hidden="true"><use href="#wordmark"/></svg>
+    <h1>What do you want to learn?</h1>
+    <form id="finder" class="finder" role="search">
+      <div class="finder-box">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L21 21"/></svg>
+        <input id="finder-input" autocomplete="off" maxlength="2000" placeholder="Ask a question or find a problem" aria-label="Ask a question or find a problem">
+        <button class="primary">Ask</button>
+      </div>
+      <ul id="finder-list" class="finder-list" hidden></ul>
+    </form>
+    <div id="starters" class="starters"></div>
+  </section>
+  <button id="continue" class="continue" type="button" hidden></button>
+  <div id="topics"></div>
+</main>
+
+<main id="problems" class="view problems-view" hidden>
+  <div class="page-head">
+    <div><h1>Problems</h1><p id="progress"></p></div>
+    <button id="generate" type="button" class="tonal" title="Uses the chosen topic and difficulty. This can take a minute.">Write me a new one with AI</button>
   </div>
+  <div class="meter wide"><i id="progress-bar"></i></div>
   <form id="filters" class="filters">
-    <input id="search" type="search" placeholder="Search" aria-label="Search problems">
+    <input id="search" type="search" placeholder="Search problems" aria-label="Search problems">
     <select id="topic" aria-label="Topic"></select>
-    <select id="difficulty" aria-label="Difficulty"><option value="">Any difficulty</option></select>
-    <button id="generate" type="button" title="The AI writes a new problem for the chosen topic and difficulty. This can take a minute.">Generate a new one</button>
+    <div id="difficulty" class="segments" role="group" aria-label="Difficulty"></div>
   </form>
   <p id="list-error" class="error" role="alert" hidden></p>
-  <table class="problems">
-    <thead><tr><th>Title</th><th>Topic</th><th>Difficulty</th><th>Status</th></tr></thead>
-    <tbody id="rows"></tbody>
-  </table>
-  <p id="no-rows" class="quiet" hidden>No problems match.</p>
+  <ul id="rows" class="rows"></ul>
+  <p id="no-rows" class="quiet" hidden>No problems match. Try another topic or difficulty.</p>
 </main>
 
 <main id="solve" class="view solve" hidden>
-  <article class="problem">
-    <p class="crumbs"><a href="#problems">Problems</a> / <span id="q-meta"></span></p>
+  <article class="panel problem">
+    <a class="back" href="#problems">&larr; All problems</a>
     <h1 id="q-title"></h1>
-    <p id="q-statement"></p>
+    <p id="q-tags" class="tags"></p>
+    <p id="q-statement" class="statement"></p>
     <div id="q-examples"></div>
     <details class="approach"><summary>What a good solution does</summary><ul id="q-rubric"></ul></details>
     <div id="hints"></div>
-    <button id="hint" type="button">Hint</button>
+    <button id="hint" type="button" class="tonal">Give me a hint</button>
   </article>
   <section class="work" aria-label="Your solution">
-    <div class="toolbar">
-      <span>Python 3</span>
-      <span id="code-help">Ctrl+Enter to run. Esc, then Tab, leaves the editor.</span>
-      <button id="reset" type="button">Reset</button>
-      <button id="run" class="primary">Run</button>
-    </div>
-    <div class="editor">
-      <pre id="lines" aria-hidden="true"></pre>
-      <div class="code-area">
-        <pre id="highlight" aria-hidden="true"></pre>
-        <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Your Python code" aria-describedby="code-help"></textarea>
+    <div class="panel editor-panel">
+      <div class="toolbar">
+        <strong>Python</strong>
+        <span id="code-help">Ctrl + Enter runs. Esc, then Tab, leaves the editor.</span>
+        <button id="reset" type="button" class="text-button">Reset</button>
+        <button id="run" class="primary">Run code</button>
+      </div>
+      <div class="editor">
+        <pre id="lines" aria-hidden="true"></pre>
+        <div class="code-area">
+          <pre id="highlight" aria-hidden="true"></pre>
+          <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Your Python code" aria-describedby="code-help"></textarea>
+        </div>
       </div>
     </div>
-    <div class="output">
+    <div class="panel output">
       <p id="solve-error" class="error" role="alert" hidden></p>
-      <div id="results" aria-live="polite"><p class="quiet">Run your code to see the test results.</p></div>
+      <div id="results" aria-live="polite"></div>
     </div>
   </section>
 </main>
 
 <main id="ask" class="view ask" hidden>
   <aside aria-label="Your chats">
-    <button id="new-chat">New chat</button>
+    <button id="new-chat" class="tonal">New chat</button>
     <ul id="chat-list"></ul>
   </aside>
   <div class="chat">
     <div id="thread" class="thread">
-      <div id="welcome">
-        <h1>Ask about the course notes</h1>
-        <p class="quiet">For example:</p>
-        <ul id="starters" class="starters"></ul>
+      <div id="welcome" class="welcome">
+        <h1>Ask anything about DSA</h1>
+        <p>Every answer comes with the course notes it was based on.</p>
       </div>
       <div id="messages" aria-live="polite"></div>
     </div>
     <form id="composer" class="composer">
       <ul id="files" class="files"></ul>
-      <textarea id="message" rows="2" maxlength="20000" aria-label="Your question"></textarea>
-      <div class="composer-row">
-        <label class="attach">Attach files
+      <div class="composer-box">
+        <label class="icon-button" title="Attach files">
           <input id="file-input" type="file" multiple accept=".pdf,.md,.txt,.py,.csv,.json,.ipynb">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span class="sr">Attach files</span>
         </label>
-        <span class="quiet">Answers can be wrong. The notes used are listed under each one.</span>
+        <textarea id="message" rows="1" maxlength="20000" placeholder="Ask a question" aria-label="Your question"></textarea>
         <button id="send" class="primary">Send</button>
       </div>
+      <p class="quiet note">AI answers can be wrong. Open the notes under an answer to check it.</p>
     </form>
   </div>
 </main>
 <script src="draw.js"></script>
 <script src="markdown.js"></script>
+<script src="icons.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
