@@ -3,7 +3,7 @@
 A study assistant for data structures and algorithms. It runs entirely on your own computer.
 
 - **Ask:** questions are answered from the course notes, with the exact passages shown so you can check them.
-- **Practice:** solve exercises in the browser. Your code runs against real test cases, and trees and linked lists are drawn so you can see what went wrong.
+- **Problems:** solve 44 problems in the browser. Your code runs against real test cases, and trees and linked lists are drawn so you can see what went wrong. The AI can also write new problems.
 
 Topics: arrays, strings, linked lists, stacks and queues, binary search, sorting, recursion, graphs, dynamic programming, trees, BSTs, AVL trees and heaps.
 
@@ -17,7 +17,7 @@ cd DSA_COACH_TREE
 docker compose up --build
 ```
 
-Open <http://localhost:8501>. The first start downloads a few GB; the sidebar shows what is still loading. Stop with `Ctrl + C`.
+Open <http://localhost:8501>. The first start downloads a few GB; the top bar shows what is still loading. Stop with `Ctrl + C`.
 
 If Ollama is not installed, `docker-compose.yml` explains how to use a bundled one instead.
 
@@ -45,7 +45,7 @@ Web server (backend/server.py)
    |                    |              +----------> Ollama
    |                    +--> Exercise agent
    |
-   +-- Practice -> Exercise agent --> test runner (separate process)
+   +-- Problems -> Exercise agent --> test runner (separate process)
                         |
                         +-----------> Ollama (AI-written exercises, feedback, hints)
 ```

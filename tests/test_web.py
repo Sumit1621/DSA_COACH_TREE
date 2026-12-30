@@ -66,3 +66,11 @@ def test_learners_do_not_share_chats(client, monkeypatch):
     send(client, "private")
     client.cookies.clear()
     assert client.get("/api/state").json()["chats"] == []
+
+
+def test_open_a_problem_by_title(client):
+    listed = client.get("/api/state").json()["exercises"]
+    assert len(listed) == len(QUESTIONS)
+    q = client.post("/api/practice/new", json={"title": "Two Sum"}).json()
+    assert (q["title"], q["topic"], q["difficulty"]) == ("Two Sum", "Array", "easy")
+    assert client.post("/api/practice/new", json={"title": "No such"}).status_code == 404

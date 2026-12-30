@@ -63,7 +63,7 @@ def test_verdict_comes_from_the_tests(monkeypatch):
     s = session(monkeypatch, json.dumps(GOOD))
     assert "INCORRECT" in s.submit_code("def count(root): return -1") and not s.solved
     assert "PARTIAL" in s.submit_code("def count(root): return 0") and not s.solved
-    assert "✅ CORRECT" in s.submit_code(f"My answer:\n```python\n{GOOD['reference_solution']}\n```")
+    assert "**CORRECT**" in s.submit_code(f"My answer:\n```python\n{GOOD['reference_solution']}\n```")
     assert s.solved
     s.submit_code("def count(root): return -1")
     assert not s.solved

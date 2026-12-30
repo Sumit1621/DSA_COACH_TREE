@@ -38,7 +38,6 @@ function drawTree(values) {
     place(node.left, depth + 1);
     node.x = nodes.length * 32 + 20;
     node.y = depth * 48 + 20;
-    node.depth = depth;
     nodes.push(node);
     depthMax = Math.max(depthMax, depth);
     place(node.right, depth + 1);
@@ -60,7 +59,7 @@ function drawTree(values) {
   }
   for (const node of nodes) {
     const label = String(node.value);
-    make("circle", { cx: node.x, cy: node.y, r: 16, class: node.depth % 2 ? "red" : "black" }, svg);
+    make("circle", { cx: node.x, cy: node.y, r: 16 }, svg);
     make("text", { x: node.x, y: node.y, class: label.length > 3 ? "long" : "" }, svg).textContent = label;
   }
   return svg;

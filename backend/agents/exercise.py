@@ -30,7 +30,7 @@ from pydantic import BaseModel, Field
 
 from backend.practice.runner import run_tests
 from backend.agents.llm import make_llm
-from backend.practice.questions import pick_question
+from backend.practice.questions import find_question, pick_question
 from backend.agents.coach import format_notes, search_notes
 
 logger = logging.getLogger(__name__)
@@ -277,14 +277,19 @@ class ExerciseSession:
         return f"def {q['function_name']}({', '.join(q['param_names'])}):" if q else ""
 
     def new_question(self, topic: str = "Any topic", difficulty: str = "easy",
-                     use_llm: bool = True) -> str:
+                     use_llm: bool = True, title: str = "") -> str:
         """
         Set a new question and return it as Markdown.
 
         use_llm=False takes a built-in question, which is instant.
+        title opens that built-in question.
         """
         avoid = self.seen_titles[-10:]
-        if use_llm:
+        if title:
+            question = find_question(title)
+            topic, difficulty = question["topics"][0], question["difficulty"]
+            result = {"question": question}
+        elif use_llm:
             result = graph.invoke({"topic": topic, "difficulty": difficulty, "avoid_titles": avoid})
         else:
             result = {"question": pick_question(topic, difficulty, avoid)}
@@ -338,9 +343,8 @@ class ExerciseSession:
 
         code = extract_code(code)
         graded = self.grade(code)
-        icon = {"CORRECT": "✅", "PARTIAL": "🟡", "INCORRECT": "❌"}[graded["verdict"]]
         return (
-            f"**{icon} {graded['verdict']}**\n\n{self.explain(code, graded)}\n\n"
+            f"**{graded['verdict']}**\n\n{self.explain(code, graded)}\n\n"
             f"```text\n{format_results(graded)}\n```"
         )
 
@@ -360,7 +364,7 @@ class ExerciseSession:
                 [SystemMessage(content=HINT_PROMPT), HumanMessage(content=prompt)]
             ).content.strip()
         except Exception as error:
-            return f"⚠️ Unable to generate hint.\n\n{error}"
+            return f"Unable to generate a hint: {error}"
         self.hint_count += 1
         return hint
 

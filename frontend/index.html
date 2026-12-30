@@ -8,91 +8,91 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<aside class="side">
-  <a class="brand" href="#ask"><img src="logo.svg" alt="" width="34" height="34"><span>Traverse</span></a>
+<header class="bar">
+  <a class="brand" href="#problems">Traverse</a>
   <nav aria-label="Main">
+    <a href="#problems" data-view="problems">Problems</a>
     <a href="#ask" data-view="ask">Ask</a>
-    <a href="#practice" data-view="practice">Practice</a>
   </nav>
-  <section class="history" aria-label="Your chats">
-    <div class="history-head"><h2>Chats</h2><button id="new-chat" class="small">New chat</button></div>
-    <ul id="chat-list"></ul>
-  </section>
-  <ul id="status" class="status" aria-live="polite"></ul>
-</aside>
+  <p id="status" class="status" aria-live="polite"></p>
+</header>
 
-<main>
-  <section id="ask" class="view ask" hidden>
+<main id="problems" class="view list" hidden>
+  <div class="list-head">
+    <h1>Problems</h1>
+    <span id="progress"></span>
+  </div>
+  <form id="filters" class="filters">
+    <input id="search" type="search" placeholder="Search" aria-label="Search problems">
+    <select id="topic" aria-label="Topic"></select>
+    <select id="difficulty" aria-label="Difficulty"><option value="">Any difficulty</option></select>
+    <button id="generate" type="button" title="The AI writes a new problem for the chosen topic and difficulty. This can take a minute.">Generate a new one</button>
+  </form>
+  <p id="list-error" class="error" role="alert" hidden></p>
+  <table class="problems">
+    <thead><tr><th>Title</th><th>Topic</th><th>Difficulty</th><th>Status</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <p id="no-rows" class="quiet" hidden>No problems match.</p>
+</main>
+
+<main id="solve" class="view solve" hidden>
+  <article class="problem">
+    <p class="crumbs"><a href="#problems">Problems</a> / <span id="q-meta"></span></p>
+    <h1 id="q-title"></h1>
+    <p id="q-statement"></p>
+    <div id="q-examples"></div>
+    <details class="approach"><summary>What a good solution does</summary><ul id="q-rubric"></ul></details>
+    <div id="hints"></div>
+    <button id="hint" type="button">Hint</button>
+  </article>
+  <section class="work" aria-label="Your solution">
+    <div class="toolbar">
+      <span>Python 3</span>
+      <span id="code-help">Ctrl+Enter to run. Esc, then Tab, leaves the editor.</span>
+      <button id="reset" type="button">Reset</button>
+      <button id="run" class="primary">Run</button>
+    </div>
+    <div class="editor">
+      <pre id="lines" aria-hidden="true"></pre>
+      <div class="code-area">
+        <pre id="highlight" aria-hidden="true"></pre>
+        <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Your Python code" aria-describedby="code-help"></textarea>
+      </div>
+    </div>
+    <div class="output">
+      <p id="solve-error" class="error" role="alert" hidden></p>
+      <div id="results" aria-live="polite"><p class="quiet">Run your code to see the test results.</p></div>
+    </div>
+  </section>
+</main>
+
+<main id="ask" class="view ask" hidden>
+  <aside aria-label="Your chats">
+    <button id="new-chat">New chat</button>
+    <ul id="chat-list"></ul>
+  </aside>
+  <div class="chat">
     <div id="thread" class="thread">
-      <div id="welcome" class="welcome">
-        <div id="welcome-tree" class="tree-hero"></div>
-        <h1>Understand it, then code it.</h1>
-        <p>Ask about any data structure or algorithm. Every answer shows the course notes it came from.</p>
-        <div id="starters" class="starters"></div>
+      <div id="welcome">
+        <h1>Ask about the course notes</h1>
+        <p class="quiet">For example:</p>
+        <ul id="starters" class="starters"></ul>
       </div>
       <div id="messages" aria-live="polite"></div>
     </div>
     <form id="composer" class="composer">
       <ul id="files" class="files"></ul>
+      <textarea id="message" rows="2" maxlength="20000" aria-label="Your question"></textarea>
       <div class="composer-row">
-        <label class="attach" title="Attach notes (PDF, text, code, CSV, JSON, notebook)">
+        <label class="attach">Attach files
           <input id="file-input" type="file" multiple accept=".pdf,.md,.txt,.py,.csv,.json,.ipynb">
-          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M20 11.5l-8 8a5 5 0 01-7-7l8.5-8.5a3.3 3.3 0 014.7 4.7L9.7 17.2a1.7 1.7 0 01-2.4-2.4l7.7-7.7"/></svg>
-          <span class="sr">Attach files</span>
         </label>
-        <textarea id="message" rows="1" maxlength="20000" placeholder="Ask a question" aria-label="Your question"></textarea>
+        <span class="quiet">Answers can be wrong. The notes used are listed under each one.</span>
         <button id="send" class="primary">Send</button>
       </div>
-      <p class="note">The AI can be wrong. Check important facts in the notes below each answer.</p>
     </form>
-  </section>
-
-  <section id="practice" class="view practice" hidden>
-    <form id="picker" class="picker">
-      <label>Topic <select id="topic"></select></label>
-      <label>Difficulty <select id="difficulty"></select></label>
-      <label>Exercise <select id="source">
-        <option value="">Built-in, instant</option>
-        <option value="ai">Written by AI, slower</option>
-      </select></label>
-      <button id="new-question" class="primary">New exercise</button>
-      <button id="all-topics" type="button" hidden>All topics</button>
-    </form>
-    <p id="practice-error" class="error" role="alert" hidden></p>
-    <div id="practice-empty" class="practice-empty">
-      <h1>Choose a topic</h1>
-      <p>Write a Python function, run it on real test cases and see exactly which ones fail.</p>
-      <ul id="topics" class="topics"></ul>
-    </div>
-    <div id="workspace" class="workspace" hidden>
-      <article class="problem">
-        <p id="q-meta" class="meta"></p>
-        <h1 id="q-title"></h1>
-        <p id="q-statement" class="statement"></p>
-        <h2>Examples</h2>
-        <div id="q-examples"></div>
-        <h2>A good solution</h2>
-        <ul id="q-rubric" class="rubric"></ul>
-        <div id="hints"></div>
-        <button id="hint" type="button">Get a hint</button>
-      </article>
-      <div class="work">
-        <div class="editor" id="editor">
-          <pre id="lines" aria-hidden="true"></pre>
-          <div class="code-area">
-            <pre id="highlight" aria-hidden="true"></pre>
-            <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" wrap="off" aria-label="Your Python code" aria-describedby="code-help"></textarea>
-          </div>
-        </div>
-        <div class="run-row">
-          <button id="run" class="primary">Run tests</button>
-          <button id="reset" type="button">Start over</button>
-          <span id="code-help">Ctrl + Enter runs. Press Esc, then Tab, to leave the editor.</span>
-        </div>
-        <div id="results" aria-live="polite"></div>
-      </div>
-    </div>
-  </section>
+  </div>
 </main>
 <script src="draw.js"></script>
 <script src="markdown.js"></script>

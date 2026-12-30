@@ -25,7 +25,7 @@ from starlette.staticfiles import StaticFiles
 
 from backend.agents.exercise import ExerciseSession
 from backend.agents.supervisor import CoachOrchestrator
-from backend.practice.questions import DIFFICULTIES, QUESTIONS, TOPICS
+from backend.practice.questions import DIFFICULTIES, QUESTIONS, TOPICS, find_question
 from backend.rag.attachments import relevant_excerpts
 from backend import startup
 
@@ -178,8 +178,6 @@ def question_view(session):
         "signature": session.signature,
         "examples": examples,
         "solved": session.solved,
-        # Empty for AI-written exercises, which do not count as progress.
-        "topics": question.get("topics", []),
     }
 
 
@@ -191,6 +189,12 @@ def require_question(learner):
 async def new_question(request):
     key, learner = get_learner(request)
     data = await read_json(request)
+    if data.get("title"):
+        if not find_question(data["title"]):
+            raise HTTPException(404, "There is no problem with this title.")
+        learner.practice.new_question(title=data["title"])
+        learner.last_attempt = None
+        return reply(key, question_view(learner.practice))
     if data.get("topic") not in TOPICS or data.get("difficulty") not in DIFFICULTIES:
         raise HTTPException(400, "Unknown topic or difficulty.")
     await run_in_threadpool(
@@ -235,7 +239,7 @@ async def get_state(request):
         "question": question_view(learner.practice),
         "topics": TOPICS,
         "difficulties": DIFFICULTIES,
-        "exercises": [{"title": q["title"], "topics": q["topics"]} for q in QUESTIONS],
+        "exercises": [{k: q[k] for k in ("title", "topics", "difficulty")} for q in QUESTIONS],
     })
 
 

@@ -29,10 +29,13 @@ const store = {
 
 /* ---------------------------------------------------------- navigation */
 function showView() {
-  const view = location.hash === "#practice" ? "practice" : "ask";
-  for (const id of ["ask", "practice"]) $(id).hidden = id !== view;
+  let view = location.hash.slice(1);
+  if (view === "solve" && !question) view = "problems";
+  if (!["problems", "solve", "ask"].includes(view)) view = "problems";
+  for (const id of ["problems", "solve", "ask"]) $(id).hidden = id !== view;
+  const section = view === "solve" ? "problems" : view;
   document.querySelectorAll("nav a").forEach((a) => {
-    if (a.dataset.view === view) a.setAttribute("aria-current", "page");
+    if (a.dataset.view === section) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   });
 }
@@ -42,13 +45,12 @@ window.addEventListener("hashchange", showView);
 async function pollStatus() {
   let waiting = true;
   try {
-    const status = await api("api/status");
-    waiting = !(status.notes.ready && status.model.ready);
-    $("status").replaceChildren(...[status.notes, status.model].map((item) =>
-      el("li", { className: item.ready ? "ready" : "waiting", textContent: item.text })));
-  } catch (error) {
-    $("status").replaceChildren(el("li", { className: "waiting", textContent: error.message }));
-  }
+    const { notes, model } = await api("api/status");
+    waiting = !(notes.ready && model.ready);
+    $("status").textContent = waiting
+      ? [notes, model].filter((item) => !item.ready).map((item) => item.text).join(". ")
+      : model.name;
+  } catch (error) { $("status").textContent = error.message; }
   setTimeout(pollStatus, waiting ? 2000 : 20000);
 }
 
@@ -72,7 +74,7 @@ function renderChatList() {
     const remove = el("button", { className: "chat-remove", textContent: "×", title: "Delete chat" });
     remove.setAttribute("aria-label", `Delete chat: ${chat.title}`);
     remove.onclick = async () => {
-      if (!confirm(`Delete “${chat.title}”? This cannot be undone.`)) return;
+      if (!confirm(`Delete "${chat.title}"?`)) return;
       try {
         await fetch(`api/chats/${chat.id}`, { method: "DELETE" });
         chats = chats.filter((c) => c !== chat);
@@ -83,7 +85,7 @@ function renderChatList() {
     return el("li", {}, open, remove);
   });
   $("chat-list").replaceChildren(...(items.length ? items
-    : [el("li", { className: "none", textContent: "Your chats appear here." })]));
+    : [el("li", { className: "quiet", textContent: "No chats yet." })]));
 }
 
 function renderMessage(message) {
@@ -99,7 +101,7 @@ function renderMessage(message) {
   if (message.error) node.append(el("p", { className: "error", textContent: `No answer: ${message.error}` }));
   if (message.sources?.length && !message.status) {
     node.append(el("details", { className: "passages" },
-      el("summary", { textContent: `Read the ${message.sources.length} note passages behind this answer` }),
+      el("summary", { textContent: `Notes used (${message.sources.length})` }),
       ...message.sources.map((s) => el("figure", {},
         el("figcaption", { textContent: s.file.split("/").pop() }), el("blockquote", { textContent: s.text })))));
   }
@@ -215,140 +217,136 @@ $("file-input").onchange = (event) => {
   renderFiles();
 };
 
-/* ------------------------------------------------------------ practice */
+/* ------------------------------------------------------------ problems */
+let exercises = [];
 let question = null;
+const solved = new Set(JSON.parse(store.get("solved") || "[]")); // titles, in this browser
 
+function renderList() {
+  const text = $("search").value.trim().toLowerCase();
+  const topic = $("topic").value;
+  const difficulty = $("difficulty").value;
+  const shown = exercises.filter((e) =>
+    e.title.toLowerCase().includes(text) &&
+    (topic === "Any topic" || e.topics.includes(topic)) &&
+    (!difficulty || e.difficulty === difficulty));
+  $("rows").replaceChildren(...shown.map((e) => el("tr", {},
+    el("td", {}, el("button", { type: "button", textContent: e.title, onclick: () => openProblem({ title: e.title }) })),
+    el("td", { textContent: e.topics.join(", ") }),
+    el("td", { className: e.difficulty, textContent: e.difficulty }),
+    el("td", { className: "done", textContent: solved.has(e.title) ? "Solved" : "" }))));
+  $("no-rows").hidden = shown.length > 0;
+  $("progress").textContent = `${exercises.filter((e) => solved.has(e.title)).length} of ${exercises.length} solved`;
+}
+$("filters").oninput = renderList;
+$("filters").onsubmit = (event) => event.preventDefault();
+
+async function openProblem(request) {
+  showError("list-error", "");
+  try {
+    question = await api("api/practice/new", request);
+    renderQuestion();
+    location.hash = "#solve";
+    $("code").focus();
+  } catch (error) { showError("list-error", error.message); }
+}
+$("generate").onclick = () => busy($("generate"), "Generating, please wait", "list-error", () =>
+  openProblem({ topic: $("topic").value, difficulty: $("difficulty").value || "easy", ai: true }));
+
+function showError(id, message) {
+  $(id).textContent = message;
+  $(id).hidden = !message;
+}
+
+async function busy(button, label, errorId, action) {
+  const original = button.textContent;
+  button.disabled = true;
+  button.textContent = label;
+  showError(errorId, "");
+  try { await action(); }
+  catch (error) { showError(errorId, error.message); }
+  finally { button.disabled = false; button.textContent = original; }
+}
+
+/* ------------------------------------------------------------- solving */
 function showValue(value, kind) {
-  if (kind === "tree" && Array.isArray(value) && value.length <= 31) return drawTree(value);
-  if (kind === "linked_list" && Array.isArray(value) && value.length <= 31) return drawList(value);
+  if (Array.isArray(value) && value.length <= 31) {
+    if (kind === "tree") return drawTree(value);
+    if (kind === "linked_list") return drawList(value);
+  }
   return el("code", { textContent: JSON.stringify(value) });
 }
 
-function caseInputs(item) {
-  return item.input.map((value, i) => el("div", { className: "param" },
-    el("span", { className: "name", textContent: question.param_names[i] }), showValue(value, question.param_types[i])));
+function param(name, value, kind) {
+  const shown = showValue(value, kind);
+  return el("div", { className: shown.tagName === "svg" ? "param drawn" : "param" },
+    el("span", { className: "name", textContent: name }), shown);
 }
 
-function outcome(label, value) {
-  // A failed test returns its error as text even when a tree or list is expected.
-  const kind = Array.isArray(value) ? question.return_type : "value";
-  return el("div", { className: "param" }, el("span", { className: "name", textContent: label }), showValue(value, kind));
+function caseView(item, ...outcomes) {
+  return [
+    ...item.input.map((value, i) => param(question.param_names[i], value, question.param_types[i])),
+    // A failed test returns its error as text even when a tree or list is expected.
+    ...outcomes.map(([name, value]) => param(name, value, question.return_type)),
+  ];
 }
 
-function starter() { return `${question.signature}\n    # Write your solution here\n    pass\n`; }
-
+const starter = () => `${question.signature}\n    `;
+const codeKey = () => `code:${question.title}`;
 function setCode(text) { $("code").value = text; paintCode(); }
 
-/* Solved built-in exercises are remembered in this browser. */
-let exercises = [];
-const solved = new Set(JSON.parse(store.get("solved") || "[]"));
-function markSolved() {
-  if (!question.topics.length) return;
-  solved.add(question.title);
-  store.set("solved", JSON.stringify([...solved]));
-  renderTopics();
-}
-
-function renderTopics() {
-  const topics = [...new Set(exercises.flatMap((e) => e.topics))];
-  $("topics").replaceChildren(...topics.map((topic) => {
-    const all = exercises.filter((e) => e.topics.includes(topic));
-    const done = all.filter((e) => solved.has(e.title)).length;
-    const meter = el("span", { className: "meter" }, ...all.map((_, i) => el("i", { className: i < done ? "on" : "" })));
-    const button = el("button", { type: "button" }, el("strong", { textContent: topic }), meter,
-      el("span", { className: "count", textContent: `${done} of ${all.length} solved` }));
-    button.onclick = () => { $("topic").value = topic; $("source").value = ""; $("picker").requestSubmit(); };
-    return el("li", {}, button);
-  }));
-}
-
-function showTopics(show) {
-  $("practice-empty").hidden = !show;
-  $("workspace").hidden = show;
-  $("all-topics").hidden = show;
-}
-$("all-topics").onclick = () => showTopics(true);
-
 function renderQuestion() {
-  showTopics(!question);
-  if (!question) return;
   $("q-meta").textContent = `${question.topic}, ${question.difficulty}`;
   $("q-title").textContent = question.title;
   $("q-statement").textContent = question.statement;
   $("q-rubric").replaceChildren(...question.rubric.map((item) => el("li", { textContent: item })));
-  $("q-examples").replaceChildren(...question.examples.map((item) =>
-    el("div", { className: "example" }, ...caseInputs(item), outcome("returns", item.expected))));
+  $("q-examples").replaceChildren(...question.examples.map((item, i) =>
+    el("section", { className: "example" }, el("h2", { textContent: `Example ${i + 1}` }),
+      ...caseView(item, ["returns", item.expected]))));
   $("hints").replaceChildren();
-  $("results").replaceChildren();
+  $("results").replaceChildren(el("p", { className: "quiet", textContent: "Run your code to see the test results." }));
+  showError("solve-error", "");
+  setCode(store.get(codeKey()) || starter());
 }
 
-function showPracticeError(message) {
-  $("practice-error").textContent = message || "";
-  $("practice-error").hidden = !message;
-}
-
-async function busy(button, label, action) {
-  const original = button.textContent;
-  button.disabled = true;
-  button.textContent = label;
-  showPracticeError("");
-  try { await action(); }
-  catch (error) { showPracticeError(error.message); }
-  finally { button.disabled = false; button.textContent = original; }
-}
-
-$("picker").onsubmit = (event) => {
-  event.preventDefault();
-  const ai = $("source").value === "ai";
-  busy($("new-question"), ai ? "Writing and checking" : "Loading", async () => {
-    question = await api("api/practice/new", { topic: $("topic").value, difficulty: $("difficulty").value, ai });
-    renderQuestion();
-    setCode(starter());
-    $("code").focus();
-  });
-};
-
-$("hint").onclick = () => busy($("hint"), "Thinking of a hint", async () => {
+$("hint").onclick = () => busy($("hint"), "Writing a hint", "solve-error", async () => {
   const asked = question;
   const { text } = await api("api/practice/hint", {});
-  if (asked === question) $("hints").append(el("div", { className: "hint", innerHTML: markdown(text) }));
+  if (asked === question) $("hints").append(el("div", { className: "hint body", innerHTML: markdown(text) }));
 });
 
-$("reset").onclick = () => { if (confirm("Replace your code with the starting code?")) setCode(starter()); };
-
-const VERDICTS = {
-  CORRECT: "Correct. Every test passed.",
-  PARTIAL: "Not yet. Some tests passed.",
-  INCORRECT: "Not yet. No tests passed.",
-};
+$("reset").onclick = () => { if (confirm("Delete your code for this problem?")) setCode(starter()); };
 
 function renderResults(graded) {
-  const box = $("results");
-  const heading = el("h2", { className: graded.verdict.toLowerCase(), textContent: graded.error ? "Your code did not run." : VERDICTS[graded.verdict] });
-  box.replaceChildren(heading);
-  if (graded.error) box.append(el("p", { className: "error mono", textContent: graded.error }));
-  (graded.results || []).forEach((item, i) => {
-    const details = el("details", { className: item.passed ? "pass" : "fail" },
-      el("summary", {}, el("span", { className: "mark", textContent: item.passed ? "Pass" : "Fail" }), `Test ${i + 1}`),
-      el("div", { className: "example" }, ...caseInputs(item), outcome("expected", item.expected), outcome("you returned", item.actual)));
-    details.open = !item.passed;
-    box.append(details);
-  });
+  const results = graded.results || [];
+  const passed = results.filter((item) => item.passed).length;
+  $("results").replaceChildren(el("h2", {
+    className: graded.verdict.toLowerCase(),
+    textContent: graded.error ? "Error" : `${passed} of ${results.length} tests passed`,
+  }));
+  if (graded.error) $("results").append(el("p", { className: "error mono", textContent: graded.error }));
+  results.forEach((item, i) => $("results").append(el("details", { className: item.passed ? "pass" : "fail", open: !item.passed },
+    el("summary", {}, el("span", { className: "mark", textContent: item.passed ? "Passed" : "Failed" }), `Test ${i + 1}`),
+    el("div", { className: "example" }, ...caseView(item, ["expected", item.expected], ["returned", item.actual])))));
 }
 
 function run() {
   if (!question || $("run").disabled) return;
-  busy($("run"), "Running", async () => {
+  busy($("run"), "Running", "solve-error", async () => {
     const asked = question;
     const graded = await api("api/practice/submit", { code: $("code").value });
     renderResults(graded);
-    if (graded.verdict === "CORRECT") markSolved();
-    const note = el("div", { className: "feedback working", textContent: "Coach is reading your code" });
+    if (graded.verdict === "CORRECT") {
+      solved.add(question.title);
+      store.set("solved", JSON.stringify([...solved]));
+      renderList();
+    }
+    const note = el("div", { className: "working", textContent: "Writing feedback" });
     $("results").querySelector("h2").after(note);
     // Not awaited: the learner can edit and run again meanwhile.
     api("api/practice/feedback", {})
-      .then(({ text }) => { if (asked === question) { note.className = "feedback"; note.innerHTML = markdown(text); } })
-      .catch((error) => { note.className = "feedback"; note.textContent = error.message; });
+      .then(({ text }) => { if (asked === question) { note.className = "body"; note.innerHTML = markdown(text); } })
+      .catch((error) => { note.className = "quiet"; note.textContent = error.message; });
   });
 }
 $("run").onclick = run;
@@ -360,7 +358,7 @@ let tabLeaves = false;
 function paintCode() {
   $("highlight").innerHTML = `${highlight(code.value)}\n`; // highlight() escapes everything
   $("lines").textContent = code.value.split("\n").map((_, i) => i + 1).join("\n");
-  if (question) store.set("code", JSON.stringify({ title: question.title, code: code.value }));
+  if (question) store.set(codeKey(), code.value);
   syncScroll();
 }
 function syncScroll() {
@@ -391,9 +389,8 @@ code.onkeydown = (event) => {
 
 /* --------------------------------------------------------------- start */
 async function start() {
-  $("welcome-tree").append(drawTree([8, 4, 12, 2, 6, 10, 14, 1, 3, 5, 7]));
-  $("starters").append(...STARTERS.map((text) => el("button", { type: "button", textContent: text, onclick: () => send(text) })));
-  showView();
+  $("starters").append(...STARTERS.map((text) =>
+    el("li", {}, el("button", { type: "button", textContent: text, onclick: () => send(text) }))));
   pollStatus();
   renderChatList();
   try {
@@ -402,18 +399,12 @@ async function start() {
     $("topic").append(...options(state.topics));
     $("difficulty").append(...options(state.difficulties));
     exercises = state.exercises;
-    renderTopics();
+    renderList();
     chats = state.chats;
     renderChatList();
     question = state.question;
-    renderQuestion();
-    if (question) {
-      let saved = {};
-      try { saved = JSON.parse(store.get("code")) || {}; } catch { /* ignore */ }
-      setCode(saved.title === question.title ? saved.code : starter());
-      $("topic").value = question.topic;
-      $("difficulty").value = question.difficulty;
-    }
-  } catch (error) { showPracticeError(error.message); }
+    if (question) renderQuestion();
+  } catch (error) { showError("list-error", error.message); }
+  showView();
 }
 start();

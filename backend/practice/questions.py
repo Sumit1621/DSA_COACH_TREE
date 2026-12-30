@@ -19,3 +19,8 @@ def pick_question(topic, difficulty, avoid_titles=()):
     pool = [q for q in pool if topic in q["topics"]] or pool
     pool = [q for q in pool if q["title"] not in avoid_titles] or pool
     return random.choice(pool)
+
+
+def find_question(title):
+    """The built-in question with this title, or None."""
+    return next((q for q in QUESTIONS if q["title"] == title), None)
