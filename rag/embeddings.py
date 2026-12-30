@@ -1,8 +1,8 @@
 import os
-import json
 
-import faiss
-import numpy as np
+from dotenv import load_dotenv
+import psycopg
+from pgvector.psycopg import register_vector
 
 from sentence_transformers import SentenceTransformer
 
@@ -13,22 +13,15 @@ from rag.ingest import build_documents
 # CONFIGURATION
 # ============================================================
 
+load_dotenv()
+
+DB_HOST = os.getenv("DB_HOST", "localhost")
+DB_PORT = os.getenv("DB_PORT", "5433")
+DB_NAME = os.getenv("DB_NAME", "dsa_coach_tree")
+DB_USER = os.getenv("DB_USER", "postgres")
+DB_PASSWORD = os.getenv("DB_PASSWORD")
+
 MODEL_NAME = "all-MiniLM-L6-v2"
-
-INDEX_DIR = os.path.join(
-    "rag",
-    "faiss_store"
-)
-
-INDEX_FILE = os.path.join(
-    INDEX_DIR,
-    "index.faiss"
-)
-
-CHUNKS_FILE = os.path.join(
-    INDEX_DIR,
-    "chunks.json"
-)
 
 
 # ============================================================
@@ -56,7 +49,75 @@ def get_model():
 
 
 # ============================================================
-# CREATE EMBEDDINGS
+# DATABASE CONNECTION
+# ============================================================
+
+def get_connection():
+
+    if not DB_PASSWORD:
+        raise ValueError(
+            "DB_PASSWORD is not set in the .env file."
+        )
+
+    connection = psycopg.connect(
+        host=DB_HOST,
+        port=DB_PORT,
+        dbname=DB_NAME,
+        user=DB_USER,
+        password=DB_PASSWORD
+    )
+
+    register_vector(connection)
+
+    return connection
+
+
+# ============================================================
+# CREATE TABLE
+# ============================================================
+
+def create_table():
+
+    connection = get_connection()
+
+    try:
+
+        with connection.cursor() as cursor:
+
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS tree_documents (
+                    id TEXT PRIMARY KEY,
+                    content TEXT NOT NULL,
+                    source TEXT,
+                    chunk_index INTEGER,
+                    embedding vector(384)
+                );
+                """
+            )
+
+            cursor.execute(
+                """
+                CREATE INDEX IF NOT EXISTS
+                tree_documents_embedding_hnsw
+                ON tree_documents
+                USING hnsw (embedding vector_cosine_ops);
+                """
+            )
+
+        connection.commit()
+
+        print(
+            "PostgreSQL pgvector table is ready."
+        )
+
+    finally:
+
+        connection.close()
+
+
+# ============================================================
+# EMBEDDING
 # ============================================================
 
 def embed_texts(texts):
@@ -69,28 +130,34 @@ def embed_texts(texts):
         convert_to_numpy=True
     )
 
-    return vectors.astype(
-        "float32"
-    )
+    return vectors
 
 
 # ============================================================
-# BUILD FAISS INDEX
+# BUILD PGVECTOR DATABASE
 # ============================================================
 
 def build_and_save_index(
     kb_root="knowledge_base"
 ):
 
-    os.makedirs(
-        INDEX_DIR,
-        exist_ok=True
-    )
+    print()
+    print("=" * 70)
+    print("BUILDING PGVECTOR RAG DATABASE")
+    print("=" * 70)
+
+    # --------------------------------------------------------
+    # Create database table
+    # --------------------------------------------------------
+
+    create_table()
+
+    # --------------------------------------------------------
+    # Ingest documents
+    # --------------------------------------------------------
 
     print()
-    print(
-        "STEP 1: Ingesting and chunking..."
-    )
+    print("STEP 1: Ingesting and chunking...")
 
     documents = build_documents(
         kb_root
@@ -132,110 +199,71 @@ def build_and_save_index(
     )
 
     # --------------------------------------------------------
-    # Normalize vectors
-    # --------------------------------------------------------
-
-    faiss.normalize_L2(
-        vectors
-    )
-
-    # --------------------------------------------------------
-    # Create FAISS index
-    # Inner Product on normalized vectors
-    # is equivalent to cosine similarity
-    # --------------------------------------------------------
-
-    dimension = vectors.shape[1]
-
-    index = faiss.IndexFlatIP(
-        dimension
-    )
-
-    index.add(
-        vectors
-    )
-
-    # --------------------------------------------------------
-    # Save FAISS index
+    # Insert into PostgreSQL
     # --------------------------------------------------------
 
     print()
     print(
-        "STEP 3: Saving FAISS index..."
+        "STEP 3: Storing embeddings in PostgreSQL..."
     )
 
-    faiss.write_index(
-        index,
-        INDEX_FILE
-    )
+    connection = get_connection()
 
-    # --------------------------------------------------------
-    # Save chunks + metadata
-    # --------------------------------------------------------
+    try:
 
-    with open(
-        CHUNKS_FILE,
-        "w",
-        encoding="utf-8"
-    ) as f:
+        with connection.cursor() as cursor:
 
-        json.dump(
-            documents,
-            f,
-            indent=2,
-            ensure_ascii=False
-        )
+            # Remove old RAG documents
+            cursor.execute(
+                "DELETE FROM tree_documents"
+            )
+
+            for document, vector in zip(
+                documents,
+                vectors
+            ):
+
+                cursor.execute(
+                    """
+                    INSERT INTO tree_documents
+                    (
+                        id,
+                        content,
+                        source,
+                        chunk_index,
+                        embedding
+                    )
+                    VALUES (%s, %s, %s, %s, %s)
+                    ON CONFLICT (id)
+                    DO UPDATE SET
+                        content = EXCLUDED.content,
+                        source = EXCLUDED.source,
+                        chunk_index = EXCLUDED.chunk_index,
+                        embedding = EXCLUDED.embedding;
+                    """,
+                    (
+                        document["id"],
+                        document["text"],
+                        document["source"],
+                        document["chunk_index"],
+                        vector
+                    )
+                )
+
+        connection.commit()
+
+    finally:
+
+        connection.close()
 
     print()
-    print(
-        "RAG index successfully created!"
-    )
+    print("=" * 70)
+    print("PGVECTOR RAG DATABASE CREATED SUCCESSFULLY")
+    print("=" * 70)
 
     print(
-        f"FAISS index: {INDEX_FILE}"
+        f"Total chunks stored: {len(documents)}"
     )
-
-    print(
-        f"Chunks metadata: {CHUNKS_FILE}"
-    )
-
-
-# ============================================================
-# LOAD EXISTING FAISS INDEX
-# ============================================================
-
-def load_index():
-
-    if not os.path.exists(
-        INDEX_FILE
-    ):
-
-        raise FileNotFoundError(
-            "FAISS index not found. "
-            "Run: python -m rag.embeddings"
-        )
-
-    if not os.path.exists(
-        CHUNKS_FILE
-    ):
-
-        raise FileNotFoundError(
-            "Chunk metadata not found."
-        )
-
-    index = faiss.read_index(
-        INDEX_FILE
-    )
-
-    with open(
-        CHUNKS_FILE,
-        "r",
-        encoding="utf-8"
-    ) as f:
-
-        documents = json.load(f)
-
-    return index, documents
 
 
 # ============================================================
@@ -245,4 +273,3 @@ def load_index():
 if __name__ == "__main__":
 
     build_and_save_index()
-

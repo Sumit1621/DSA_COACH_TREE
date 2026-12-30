@@ -1,190 +1,27 @@
-import re
-import math
+import os
+import time
+from dotenv import load_dotenv
+import psycopg
+from pgvector.psycopg import register_vector
 
-from collections import Counter
+from rank_bm25 import BM25Okapi
 
-import numpy as np
-
-from rag.embeddings import (
-    load_index,
-    embed_texts
-)
+from sentence_transformers import SentenceTransformer
 
 
 # ============================================================
-# TOKENIZER
+# CONFIGURATION
 # ============================================================
 
-def _tokenize(text):
+load_dotenv()
 
-    return re.findall(
-        r"[a-zA-Z0-9_]+",
-        text.lower()
-    )
+DB_HOST = os.getenv("DB_HOST", "localhost")
+DB_PORT = os.getenv("DB_PORT", "5433")
+DB_NAME = os.getenv("DB_NAME", "dsa_coach_tree")
+DB_USER = os.getenv("DB_USER", "postgres")
+DB_PASSWORD = os.getenv("DB_PASSWORD")
 
-
-# ============================================================
-# BM25 KEYWORD RETRIEVER
-# ============================================================
-
-class SimpleBM25:
-
-    def __init__(
-        self,
-        documents,
-        k1=1.5,
-        b=0.75
-    ):
-
-        self.k1 = k1
-        self.b = b
-
-        self.tokenized_docs = [
-            _tokenize(doc)
-            for doc in documents
-        ]
-
-        self.doc_lengths = [
-            len(doc)
-            for doc in self.tokenized_docs
-        ]
-
-        self.doc_count = len(
-            documents
-        )
-
-        if self.doc_count == 0:
-
-            raise ValueError(
-                "No documents available."
-            )
-
-        self.avg_doc_length = (
-            sum(self.doc_lengths)
-            / self.doc_count
-        )
-
-        # ----------------------------------------------------
-        # Document frequency
-        # ----------------------------------------------------
-
-        df = Counter()
-
-        for tokens in self.tokenized_docs:
-
-            for word in set(tokens):
-
-                df[word] += 1
-
-        self.idf = {
-
-            word:
-            math.log(
-                1
-                +
-                (
-                    self.doc_count
-                    - frequency
-                    + 0.5
-                )
-                /
-                (
-                    frequency
-                    + 0.5
-                )
-            )
-
-            for word, frequency
-            in df.items()
-        }
-
-        # ----------------------------------------------------
-        # Term frequencies
-        # ----------------------------------------------------
-
-        self.term_freqs = [
-
-            Counter(tokens)
-
-            for tokens
-            in self.tokenized_docs
-
-        ]
-
-    def score(self, query):
-
-        query_tokens = _tokenize(
-            query
-        )
-
-        scores = np.zeros(
-            self.doc_count
-        )
-
-        for i in range(
-            self.doc_count
-        ):
-
-            doc_length = (
-                self.doc_lengths[i]
-            )
-
-            term_frequency = (
-                self.term_freqs[i]
-            )
-
-            score = 0.0
-
-            for word in query_tokens:
-
-                if word not in term_frequency:
-                    continue
-
-                frequency = (
-                    term_frequency[word]
-                )
-
-                idf = self.idf.get(
-                    word,
-                    0
-                )
-
-                numerator = (
-                    frequency
-                    * (self.k1 + 1)
-                )
-
-                denominator = (
-
-                    frequency
-
-                    +
-                    self.k1
-                    *
-                    (
-                        1
-                        -
-                        self.b
-                        +
-                        self.b
-                        *
-                        doc_length
-                        /
-                        self.avg_doc_length
-                    )
-                )
-
-                score += (
-                    idf
-                    *
-                    numerator
-                    /
-                    denominator
-                )
-
-            scores[i] = score
-
-        return scores
+MODEL_NAME = "all-MiniLM-L6-v2"
 
 
 # ============================================================
@@ -196,86 +33,181 @@ class Retriever:
     def __init__(self):
 
         print(
-            "Loading FAISS index..."
+            "Loading embedding model..."
         )
 
-        self.index, self.documents = (
-            load_index()
+        self.model = SentenceTransformer(
+            MODEL_NAME
         )
 
-        self.texts = [
+        print(
+            "Loading documents from PostgreSQL..."
+        )
 
-            document["text"]
+        self.documents = self._load_documents()
 
-            for document
-            in self.documents
+        print(
+            f"Loaded {len(self.documents)} documents."
+        )
 
+        # ----------------------------------------------------
+        # BM25 INDEX
+        # ----------------------------------------------------
+
+        tokenized_documents = [
+            document["content"].lower().split()
+            for document in self.documents
         ]
 
-        print(
-            "Building BM25 keyword index..."
-        )
-
-        self.bm25 = SimpleBM25(
-            self.texts
+        self.bm25 = BM25Okapi(
+            tokenized_documents
         )
 
         print(
-            f"Retriever ready with "
-            f"{len(self.documents)} chunks."
+            "BM25 keyword index ready."
         )
+
+
+    # ========================================================
+    # DATABASE CONNECTION
+    # ========================================================
+
+    def _get_connection(self):
+
+        if not DB_PASSWORD:
+
+            raise ValueError(
+                "DB_PASSWORD is not set in .env"
+            )
+
+        connection = psycopg.connect(
+            host=DB_HOST,
+            port=DB_PORT,
+            dbname=DB_NAME,
+            user=DB_USER,
+            password=DB_PASSWORD
+        )
+
+        register_vector(connection)
+
+        return connection
+
+
+    # ========================================================
+    # LOAD DOCUMENTS
+    # ========================================================
+
+    def _load_documents(self):
+
+        connection = self._get_connection()
+
+        try:
+
+            with connection.cursor() as cursor:
+
+                cursor.execute(
+                    """
+                    SELECT
+                        id,
+                        content,
+                        source,
+                        chunk_index
+                    FROM tree_documents
+                    ORDER BY id;
+                    """
+                )
+
+                rows = cursor.fetchall()
+
+        finally:
+
+            connection.close()
+
+
+        documents = []
+
+        for row in rows:
+
+            documents.append(
+                {
+                    "id": row[0],
+                    "content": row[1],
+                    "source": row[2],
+                    "chunk_index": row[3]
+                }
+            )
+
+        return documents
+
 
     # ========================================================
     # EMBEDDING SEARCH
     # ========================================================
 
-    def embedding_search(
+    def semantic_search(
         self,
         query,
         top_k=5
     ):
 
-        query_vector = embed_texts(
-            [query]
+        query_vector = self.model.encode(
+            query,
+            convert_to_numpy=True
         )
 
-        # Normalize for cosine similarity
-        import faiss
+        connection = self._get_connection()
 
-        faiss.normalize_L2(
-            query_vector
-        )
+        try:
 
-        scores, indices = (
-            self.index.search(
-                query_vector,
-                top_k
-            )
-        )
+            with connection.cursor() as cursor:
+
+                cursor.execute(
+                    """
+                    SELECT
+                        id,
+                        content,
+                        source,
+                        chunk_index,
+                        1 - (embedding <=> %s)
+                            AS similarity
+                    FROM tree_documents
+                    ORDER BY embedding <=> %s
+                    LIMIT %s;
+                    """,
+                    (
+                        query_vector,
+                        query_vector,
+                        top_k
+                    )
+                )
+
+                rows = cursor.fetchall()
+
+        finally:
+
+            connection.close()
+
 
         results = []
 
-        for score, index in zip(
-            scores[0],
-            indices[0]
-        ):
+        for row in rows:
 
-            if index == -1:
-                continue
-
-            results.append({
-
-                **self.documents[index],
-
-                "score":
-                    float(score)
-
-            })
+            results.append(
+                {
+                    "id": row[0],
+                    "text": row[1],
+                    "source": row[2],
+                    "chunk_index": row[3],
+                    "score": float(row[4]),
+                    "retrieval_type": "semantic"
+                }
+            )
 
         return results
 
+
     # ========================================================
-    # KEYWORD SEARCH
+    # BM25 SEARCH
     # ========================================================
 
     def keyword_search(
@@ -284,31 +216,37 @@ class Retriever:
         top_k=5
     ):
 
-        scores = self.bm25.score(
-            query
+        tokenized_query = query.lower().split()
+
+        scores = self.bm25.get_scores(
+            tokenized_query
         )
 
-        top_indices = np.argsort(
-            scores
-        )[::-1][:top_k]
+        ranked_indices = sorted(
+            range(len(scores)),
+            key=lambda i: scores[i],
+            reverse=True
+        )
 
         results = []
 
-        for index in top_indices:
+        for index in ranked_indices[:top_k]:
 
-            if scores[index] <= 0:
-                continue
+            document = self.documents[index]
 
-            results.append({
-
-                **self.documents[index],
-
-                "score":
-                    float(scores[index])
-
-            })
+            results.append(
+                {
+                    "id": document["id"],
+                    "text": document["content"],
+                    "source": document["source"],
+                    "chunk_index": document["chunk_index"],
+                    "score": float(scores[index]),
+                    "retrieval_type": "keyword"
+                }
+            )
 
         return results
+
 
     # ========================================================
     # HYBRID SEARCH
@@ -320,194 +258,184 @@ class Retriever:
         top_k=5,
         alpha=0.5
     ):
+        start_time = time.perf_counter()
+        semantic_results = self.semantic_search(
+            query,
+            top_k=top_k
+        )
+        semantic_time = time.perf_counter()
 
+        keyword_results = self.keyword_search(
+            query,
+            top_k=top_k
+        )
+        keyword_time = time.perf_counter()
         # ----------------------------------------------------
-        # Embedding scores
-        # ----------------------------------------------------
-
-        query_vector = embed_texts(
-            [query]
-        )
-
-        import faiss
-
-        faiss.normalize_L2(
-            query_vector
-        )
-
-        embedding_scores, _ = (
-            self.index.search(
-                query_vector,
-                len(self.documents)
-            )
-        )
-
-        embedding_scores = (
-            embedding_scores[0]
-        )
-
-        # ----------------------------------------------------
-        # Keyword scores
+        # Normalize semantic scores
         # ----------------------------------------------------
 
-        keyword_scores = (
-            self.bm25.score(query)
-        )
+        semantic_scores = {}
+
+        for result in semantic_results:
+
+            semantic_scores[
+                result["id"]
+            ] = result["score"]
+
 
         # ----------------------------------------------------
-        # Normalize
+        # Normalize BM25 scores
         # ----------------------------------------------------
 
-        def normalize(scores):
+        keyword_scores = {}
 
-            scores = np.array(
-                scores,
-                dtype=float
-            )
+        for result in keyword_results:
 
-            minimum = scores.min()
-            maximum = scores.max()
+            keyword_scores[
+                result["id"]
+            ] = result["score"]
 
-            if maximum - minimum < 1e-10:
 
-                return np.zeros_like(
-                    scores
-                )
-
-            return (
-                scores - minimum
-            ) / (
-                maximum - minimum
-            )
-
-        embedding_scores = normalize(
-            embedding_scores
+        max_keyword = max(
+            keyword_scores.values(),
+            default=1
         )
 
-        keyword_scores = normalize(
+        if max_keyword == 0:
+            max_keyword = 1
+
+
+        # ----------------------------------------------------
+        # Combine scores
+        # ----------------------------------------------------
+
+        combined = {}
+
+        all_ids = set(
+            semantic_scores
+        ) | set(
             keyword_scores
         )
 
+        for document_id in all_ids:
+
+            semantic_score = semantic_scores.get(
+                document_id,
+                0
+            )
+
+            keyword_score = (
+                keyword_scores.get(
+                    document_id,
+                    0
+                ) / max_keyword
+            )
+
+            final_score = (
+                alpha * semantic_score
+                +
+                (1 - alpha) * keyword_score
+            )
+
+            combined[
+                document_id
+            ] = final_score
+
+
         # ----------------------------------------------------
-        # Combine
+        # Get document information
         # ----------------------------------------------------
 
-        combined_scores = (
+        document_map = {
+            document["id"]: document
+            for document in self.documents
+        }
 
-            alpha
-            * embedding_scores
-
-            +
-
-            (1 - alpha)
-            * keyword_scores
-
+        ranked_ids = sorted(
+            combined,
+            key=combined.get,
+            reverse=True
         )
-
-        top_indices = np.argsort(
-            combined_scores
-        )[::-1][:top_k]
 
         results = []
 
-        for index in top_indices:
+        for document_id in ranked_ids[:top_k]:
 
-            results.append({
+            document = document_map[
+                document_id
+            ]
 
-                **self.documents[index],
-
-                "score":
-                    float(
-                        combined_scores[index]
-                    )
-
-            })
+            results.append(
+                {
+                    "id": document["id"],
+                    "text": document["content"],
+                    "source": document["source"],
+                    "chunk_index": document["chunk_index"],
+                    "score": combined[
+                        document_id
+                    ]
+                }
+            )
+        total_time = time.perf_counter()
+        print(f"⏱️ RAG TIMING | "f"semantic={semantic_time - start_time:.3f}s | "f"BM25={keyword_time - semantic_time:.3f}s | "f"total={total_time - start_time:.3f}s")
 
         return results
 
 
 # ============================================================
-# MANUAL TEST
+# TEST RETRIEVER
 # ============================================================
 
 if __name__ == "__main__":
 
-    import sys
-
-    query = (
-        " ".join(sys.argv[1:])
-        or
-        "How does BST deletion work?"
-    )
-
     retriever = Retriever()
 
-    print()
-    print("=" * 70)
-    print("EMBEDDING SEARCH")
-    print("=" * 70)
-
-    results = retriever.embedding_search(
-        query,
-        top_k=3
+    query = input(
+        "\nAsk a Tree question: "
     )
 
-    for result in results:
-
-        print(
-            f"[{result['score']:.3f}] "
-            f"{result['source']}"
-        )
-
-        print(
-            result["text"][:200]
-        )
-
-        print()
-
-    print()
-    print("=" * 70)
-    print("KEYWORD SEARCH")
-    print("=" * 70)
-
-    results = retriever.keyword_search(
-        query,
-        top_k=3
+    print(
+        "\nSearching..."
     )
-
-    for result in results:
-
-        print(
-            f"[{result['score']:.3f}] "
-            f"{result['source']}"
-        )
-
-        print(
-            result["text"][:200]
-        )
-
-        print()
-
-    print()
-    print("=" * 70)
-    print("HYBRID SEARCH")
-    print("=" * 70)
 
     results = retriever.hybrid_search(
         query,
-        top_k=3
+        top_k=5,
+        alpha=0.5
     )
 
-    for result in results:
+    print(
+        "\n" + "=" * 70
+    )
+
+    for i, result in enumerate(
+        results,
+        start=1
+    ):
 
         print(
-            f"[{result['score']:.3f}] "
-            f"{result['source']}"
+            f"\nRESULT {i}"
         )
 
         print(
-            result["text"][:200]
+            "Source:",
+            result["source"]
         )
 
-        print()
+        print(
+            "Chunk:",
+            result["chunk_index"]
+        )
 
+        print(
+            "Score:",
+            result["score"]
+        )
+
+        print(
+            "Content:"
+        )
+
+        print(
+            result["text"][:500]
+        )
